@@ -7,26 +7,16 @@
 **load → transform → detect → save, one call each, no boilerplate glue in between.**
 
 <div align = "center">
-<!-- [![PyPI](https://img.shields.io/pypi/v/imazing)](https://pypi.org/project/imazing/) -->
-<!-- [![Python versions](https://img.shields.io/pypi/pyversions/imazing)](https://pypi.org/project/imazing/) -->
-<!-- [![Python versions](https://img.shields.io/pypi/pyversions/imazing?style=for-the-badge&logo=python&logoColor=white&label=Python&labelColor=000000&color=ffffff)](https://test.pypi.org/project/imazing/) -->
-[![CI](https://github.com/MeetRVyas/imazing/actions/workflows/ci.yml/badge.svg)](https://github.com/MeetRVyas/imazing/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/github/license/MeetRVyas/imazing)](LICENSE)
-<!-- [![PyPI](https://img.shields.io/pypi/v/imazing?style=for-the-badge&logo=pypi&logoColor=white&label=PyPI&labelColor=000000&color=ffffff)](https://test.pypi.org/project/imazing/) -->
 
-[![CI](https://img.shields.io/github/actions/workflow/status/MeetRVyas/imazing/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI&labelColor=000000&color=ffffff)](https://github.com/MeetRVyas/imazing/actions/workflows/ci.yml) [![OpenCV](https://img.shields.io/badge/OpenCV-000000?style=for-the-badge&logo=opencv&logoColor=ffffff)](https://opencv.org/) [![License: MIT](https://img.shields.io/github/license/MeetRVyas/imazing?style=for-the-badge&logo=opensourceinitiative&logoColor=white&label=License&labelColor=000000&color=ffffff)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/imazing?style=for-the-badge&logo=pypi&logoColor=white&labelColor=000000&color=ffffff)](https://pypi.org/project/imazing/) [![Python versions](https://img.shields.io/pypi/pyversions/imazing?style=for-the-badge&logo=python&logoColor=white&labelColor=000000&color=ffffff)](https://pypi.org/project/imazing/) [![CI](https://img.shields.io/github/actions/workflow/status/MeetRVyas/imazing/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI&labelColor=000000&color=ffffff)](https://github.com/MeetRVyas/imazing/actions/workflows/ci.yml)
+
+[![License: MIT](https://img.shields.io/github/license/MeetRVyas/imazing?style=for-the-badge&logo=opensourceinitiative&logoColor=white&label=License&labelColor=000000&color=ffffff)](LICENSE) [![OpenCV](https://img.shields.io/badge/OpenCV-000000?style=for-the-badge&logo=opencv&logoColor=ffffff)](https://opencv.org/)
 
 </div>
 
 ## Why this exists
 
 OpenCV workflows tend to accumulate the same handful of steps: load an image, transform it, filter it, run some detection, pull the result back out. Doing that in raw OpenCV means rewriting loader boilerplate and re-wiring the same four or five calls in every script. Imazing wraps those steps behind one object with a chainable API, so a five-step pipeline reads as one expression instead of five separate ones, and a CLI covers the common cases when opening Python isn't worth it.
-
-## See it work
-
-```
-[demo: before/after image strip or a short terminal recording goes here]
-```
-<sub>Quickest path: run the Quick start commands below through `vhs` or `asciinema`, or drop in a before/after PNG pair.</sub>
 
 ## Features
 
@@ -35,6 +25,26 @@ OpenCV workflows tend to accumulate the same handful of steps: load an image, tr
 - **Detection built in.** Haar-cascade face detection, contour detection, template matching, and QR/barcode decoding, no extra wiring.
 - **OCR through Tesseract.** Pull text off an image with one call, once the `ocr` extra is installed.
 - **A CLI for the quick jobs.** `imazing resize`, `convert`, `blur`, `edges`, `faces`, `ocr`, and `qr` cover the cases where a whole Python file feels like overkill.
+
+## Supported operations
+
+| Category | Capabilities |
+|---|---|
+| **Image loading** | Local files, URLs, raw bytes, base64 data URIs, and NumPy arrays |
+| **Transformations** | Resize, rotate, blur, brightness/contrast adjustment, and color-space conversion |
+| **Image analysis** | Edge detection, contour detection, and template matching |
+| **Object detection** | Haar-cascade face detection |
+| **Decoding** | QR code and barcode decoding |
+| **Text extraction** | OCR using Tesseract |
+| **Capture** | Screen, clipboard, and webcam capture |
+| **Export** | Save processed images and convert image formats |
+
+Optional capabilities can be installed independently using extras:
+
+- `ocr` — Tesseract-based text extraction
+- `qr` — QR code and barcode decoding
+- `desktop` — Desktop capture functionality
+- `full` — All optional capabilities
 
 ## Quick start
 
@@ -80,6 +90,47 @@ flowchart LR
 
 One object, one entry point. What happens between B and E is just method calls, in whatever order the pipeline needs.
 
+### Image processing
+
+**Input → Rotation → HSV conversion → Edge detection**
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/image.webp" width="100%" alt="Original input image">
+      <br><sub>1. Input</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/output-rotate.webp" width="100%" alt="Rotated image">
+      <br><sub>2. Rotation</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/output-color.webp" width="100%" alt="Image converted to HSV">
+      <br><sub>3. HSV conversion</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/output-edges.webp" width="100%" alt="Edge detection result">
+      <br><sub>4. Edge detection</sub>
+    </td>
+  </tr>
+</table>
+
+### OCR
+
+Extract text from images with a single call:
+
+<table>
+  <tr>
+    <td align="center" bgcolor="#161b22">
+      <img src="assets/ocr.webp"
+           width="560"
+           alt="Imazing OCR demonstration">
+    </td>
+  </tr>
+</table>
+
 ## Tech stack
 
 Python 3.9+, built on OpenCV and NumPy. Requests for network loading, Typer for the CLI. Optional: Tesseract OCR, pyzbar (QR/barcode), PyAutoGUI (screen, clipboard, webcam capture), Pillow. Tested with pytest.
@@ -90,9 +141,22 @@ Stable, v1.0.0. Packaged library and CLI, CI across Python 3.9 to 3.12, full doc
 
 ---
 
-<img src="assets/qr-repo.svg" width="140" alt="QR code linking to the imazing GitHub repository">
+<table>
+  <tr>
+    <td align="center">
+      <img src="assets/qr-repo.svg" height="140" alt="QR code linking to the imazing GitHub repository">
+      <br>
+      <sub>QR code</sub>
+    </td>
+    <td align="center">
+      <img src="assets/qr-decoded.webp" height="140" alt="Image decoded from the QR code">
+      <br>
+      <sub>Decoded image</sub>
+    </td>
+  </tr>
+</table>
 
-That QR code decodes the same way any other one does here: `imazing qr screenshot.png`.
+That QR code decodes just like any other: `imazing qr screenshot.png`.
 
 ---
 

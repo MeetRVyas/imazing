@@ -13,8 +13,11 @@ except ImportError:
 
 try:
     from pyzbar.pyzbar import decode as qr_decode
-except ImportError:
+except (ImportError, OSError) as exc:
     qr_decode = None
+    _PYZBAR_ERROR = exc
+else:
+    _PYZBAR_ERROR = None
 
 class FeatureMixin:
     """Handles Detection, AI, and Recognition"""
@@ -57,8 +60,16 @@ class FeatureMixin:
 
     @requires_image
     def decode_qr_barcode(self):
-        """Decodes QR codes or Barcodes."""
-        if not qr_decode: raise ImportError("pyzbar not installed")
+        """Decodes QR codes or barcodes."""
+
+        if qr_decode is None:
+            raise ImportError(
+                "QR/barcode decoding is unavailable. "
+                "Install it with `pip install imazing[qr]`. "
+                "On Windows, ensure the Visual C++ 2013 "
+                "Redistributable (x64) is installed."
+            ) from _PYZBAR_ERROR
+
         decoded_objects = qr_decode(self.image)
         results = []
         for obj in decoded_objects:

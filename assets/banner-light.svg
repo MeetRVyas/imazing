@@ -1,0 +1,27 @@
+<svg viewBox="0 0 1200 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="imazing: a chainable computer vision toolkit for python">
+  <rect width="1200" height="300" fill="#F4F2ED"/>
+
+  <!-- 3x3 pixel grid, cross highlighted like a convolution kernel -->
+  <g transform="translate(930,72)">
+    <g fill="none" stroke="#D8D3C7" stroke-width="2">
+      <rect x="0"   y="0"   width="52" height="52"/>
+      <rect x="56"  y="0"   width="52" height="52"/>
+      <rect x="112" y="0"   width="52" height="52"/>
+      <rect x="0"   y="56"  width="52" height="52"/>
+      <rect x="112" y="56"  width="52" height="52"/>
+      <rect x="0"   y="112" width="52" height="52"/>
+      <rect x="56"  y="112" width="52" height="52"/>
+      <rect x="112" y="112" width="52" height="52"/>
+    </g>
+    <g fill="#2F6FED" fill-opacity="0.16" stroke="#2F6FED" stroke-width="2.5">
+      <rect x="56" y="0"   width="52" height="52"/>
+      <rect x="0"  y="56"  width="52" height="52"/>
+      <rect x="56" y="56"  width="52" height="52"/>
+      <rect x="112" y="56" width="52" height="52"/>
+      <rect x="56" y="112" width="52" height="52"/>
+    </g>
+  </g>
+
+  <text x="90" y="150" font-family="ui-monospace, 'SF Mono', 'Cascadia Code', 'Roboto Mono', Consolas, monospace" font-size="72" font-weight="600" fill="#1B1F23">imazing</text>
+  <text x="93" y="187" font-family="ui-monospace, 'SF Mono', 'Cascadia Code', 'Roboto Mono', Consolas, monospace" font-size="19" letter-spacing="0.3" fill="#6B6F76">one chainable api for opencv workflows</text>
+</svg>
