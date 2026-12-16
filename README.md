@@ -8,15 +8,19 @@
 
 <div align = "center">
 
-[![PyPI](https://img.shields.io/pypi/v/imazing?style=for-the-badge&logo=pypi&logoColor=white&labelColor=000000&color=ffffff)](https://pypi.org/project/imazing/) [![Python versions](https://img.shields.io/pypi/pyversions/imazing?style=for-the-badge&logo=python&logoColor=white&labelColor=000000&color=ffffff)](https://pypi.org/project/imazing/) [![CI](https://img.shields.io/github/actions/workflow/status/MeetRVyas/imazing/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI&labelColor=000000&color=ffffff)](https://github.com/MeetRVyas/imazing/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/imazing?style=for-the-badge&logo=pypi&logoColor=white&labelColor=000000&color=ffffff)](https://pypi.org/project/imazing/) [![Python versions](https://img.shields.io/pypi/pyversions/imazing?style=for-the-badge&logo=python&logoColor=white&labelColor=000000&color=ffffff)](https://pypi.org/project/imazing/) [![CI](https://img.shields.io/github/actions/workflow/status/MeetRVyas/imazing/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI&labelColor=000000)](https://github.com/MeetRVyas/imazing/actions/workflows/ci.yml)
 
 [![License: MIT](https://img.shields.io/github/license/MeetRVyas/imazing?style=for-the-badge&logo=opensourceinitiative&logoColor=white&label=License&labelColor=000000&color=ffffff)](LICENSE) [![OpenCV](https://img.shields.io/badge/OpenCV-000000?style=for-the-badge&logo=opencv&logoColor=ffffff)](https://opencv.org/)
+
+imazing is a computer-vision toolkit built on OpenCV and NumPy. It puts loading, transforms, filters, detection, OCR, drawing, annotation-aware augmentation and dataset conversion behind one chainable API, with a command-line tool for quick jobs.
+
+**[Full API reference](docs/API.md)**
 
 </div>
 
 ## Why this exists
 
-OpenCV workflows tend to accumulate the same handful of steps: load an image, transform it, filter it, run some detection, pull the result back out. Doing that in raw OpenCV means rewriting loader boilerplate and re-wiring the same four or five calls in every script. Imazing wraps those steps behind one object with a chainable API, so a five-step pipeline reads as one expression instead of five separate ones, and a CLI covers the common cases when opening Python isn't worth it.
+OpenCV workflows tend to accumulate the same handful of steps: load an image, transform it, filter it, run some detection, pull the result back out. Doing that in raw OpenCV means rewriting loader boilerplate and re-wiring the same four or five calls in every script. Imazing wraps those steps behind one object with a chainable API, so a five-step pipeline reads as one expression.
 
 ## Features
 
@@ -24,6 +28,9 @@ OpenCV workflows tend to accumulate the same handful of steps: load an image, tr
 - **Loads from anywhere.** Local files, URLs, raw bytes, base64 data URIs, or NumPy arrays, with Unicode paths handled.
 - **Detection built in.** Haar-cascade face detection, contour detection, template matching, and QR/barcode decoding, no extra wiring.
 - **OCR through Tesseract.** Pull text off an image with one call, once the `ocr` extra is installed.
+- **Annotation-aware geometry.** Boxes, polygons, keypoints and masks move with the image.
+- **Reproducible pipelines.** Compose random augmentations with a seed.
+- **Dataset tools.** Validate, deduplicate, split, and convert between COCO, YOLO, Pascal VOC, mask folders and class folders.
 - **A CLI for the quick jobs.** `imazing resize`, `convert`, `blur`, `edges`, `faces`, `ocr`, and `qr` cover the cases where a whole Python file feels like overkill.
 
 ## Supported operations
@@ -70,9 +77,49 @@ from imazing import Imazing
 )
 ```
 
+Detect faces and outline them:
+
+```python
+from imazing import Imazing
+
+img = Imazing("group.jpg")
+for x, y, w, h in img.detect_faces():
+    img.draw_rect(x, y, w, h)
+img.save("faces.jpg")
+```
+
+Augment an image while keeping its boxes aligned:
+
+```python
+from imazing import AnnotatedImage, AnnotationSet, BoundingBox, Compose, Transform, Uniform
+
+sample = AnnotatedImage(
+    "photo.jpg",
+    AnnotationSet(boxes=[BoundingBox(40, 30, 120, 90, label="cat")]),
+)
+augment = Compose(
+    [Transform("flip", p=0.5), Transform("rotate", angle=Uniform(-15, 15))],
+    seed=42,
+)
+result = augment(sample.clone())
+```
+
+Convert a dataset from COCO to YOLO:
+
+```python
+from imazing import Dataset
+
+dataset = Dataset.from_coco("images/", "annotations.json").drop_invalid()
+train, val, test = dataset.split(0.8, 0.1, 0.1, seed=42)
+train.to_yolo("yolo/train", class_names=["cat", "dog"])
+```
+
 ```bash
-imazing resize photo.jpg out.jpg --width 800
 imazing info photo.jpg
+imazing resize photo.jpg out.jpg --width 800
+imazing faces group.jpg faces.jpg
+imazing ocr screenshot.png      # needs the ocr extra
+imazing qr ticket.png           # needs the qr extra
 imazing --help
 ```
 
@@ -131,13 +178,23 @@ Extract text from images with a single call:
   </tr>
 </table>
 
+## Good to know
+
+- Images use OpenCV's **BGR** channel order, so `(0, 0, 255)` is red.
+- Methods modify the image **in place**. Call `clone()` to keep the original.
+- Pass file paths as strings: `Imazing(str(path))`.
+- `flip(vertical=True)` flips both axes. For vertical only, use `flip(horizontal=False, vertical=True)`.
+- After `segment_threshold()` or `detect_edges()`, set `img.color_space = "GRAY"` before further analysis.
+
+The [API reference](docs/API.md) documents these and other edge cases.
+
 ## Tech stack
 
-Python 3.9+, built on OpenCV and NumPy. Requests for network loading, Typer for the CLI. Optional: Tesseract OCR, pyzbar (QR/barcode), PyAutoGUI (screen, clipboard, webcam capture), Pillow. Tested with pytest.
+Python 3.10+, built on OpenCV and NumPy. Requests for network loading, Typer for the CLI. Optional: Tesseract OCR, pyzbar (QR/barcode), PyAutoGUI (screen, clipboard, webcam capture), Pillow. Tested with pytest.
 
 ## Status
 
-Stable, v1.0.0. Packaged library and CLI, CI across Python 3.9 to 3.12, full docs and changelog, 137 passing tests.
+Stable, v1.0.0. Packaged library and CLI, CI across Python 3.10 to 3.12, full docs and changelog, 137 passing tests.
 
 ---
 
@@ -159,6 +216,15 @@ Stable, v1.0.0. Packaged library and CLI, CI across Python 3.9 to 3.12, full doc
 That QR code decodes just like any other: `imazing qr screenshot.png`.
 
 ---
+
+## Development
+
+```bash
+git clone https://github.com/MeetRVyas/imazing
+cd imazing
+pip install -e ".[dev,full]"
+pytest -q
+```
 
 ## Contributing
 

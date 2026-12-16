@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "imazing"
-version = "1.0.1"
+dynamic = ["version"]
 description = "A unified computer-vision toolkit: transforms, filters, detection, OCR, drawing, analysis, and video streaming behind one consistent, chainable API."
 readme = "README.md"
 license = "MIT"
@@ -62,3 +62,6 @@ imazing = "imazing.cli:app"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.dynamic]
+version = {attr = "imazing._version.__version__"}

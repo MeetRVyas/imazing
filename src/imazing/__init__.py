@@ -9,7 +9,7 @@ from .pipeline import Transform, Compose, OneOf, Uniform, RandInt, Choice
 from .dataset import Dataset, DatasetValidationReport
 from .dataset_stats import DatasetStats
 
-__version__ = "1.0.1"
+from ._version import __version__
 
 __all__ = [
     'Imazing',
