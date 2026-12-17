@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-imazing · face-aware photo anonymization demo
+imazing · face-aware photo anonymization demo (v2: region-aware API)
 =============================================
 
     pip install imazing scikit-image pillow
     python main.py                       # built-in NASA sample
     python main.py --sample crowd        # multi-face stress test
-    python main.py --image my_photo.jpg  # your own photo (path or URL)
+    python main.py --sample crowd --min-neighbors 8   # drop Haar false positives
     python main.py --image group.jpg --mode pixelate
 
 What it does
@@ -14,7 +14,7 @@ What it does
 1. Loads a photo                         -> Imazing(...)
 2. Finds every face (Haar cascade)       -> Imazing.detect_faces()
 3. Wraps the rectangles as annotations   -> BoundingBox / AnnotationSet / AnnotatedImage
-4. Anonymizes each face four ways        -> crop / blur / resize / draw_* (imazing calls)
+4. Anonymizes each face four ways        -> blur / pixelate / ... with region=, draw_circle
 5. Re-scans its own output               -> proves how many faces are still detectable
 6. Sweeps blur strength                  -> shows how weak blur fails
 7. Exports: anonymized photo, contact sheet, animated "scan -> dissolve" GIF
@@ -43,10 +43,16 @@ GREEN, RED, AMBER, WHITE, INK = (96, 220, 110), (70, 70, 240), (40, 190, 255), (
 # --------------------------------------------------------------------------- #
 #  Detection -> annotations
 # --------------------------------------------------------------------------- #
-def detect(im: Imazing) -> list[Rect]:
-    """detect_faces() gives an (N,4) ndarray, or an empty tuple when nothing is found."""
-    found = im.detect_faces()
-    rects = [tuple(int(v) for v in r) for r in found] if len(found) else []
+_TUNING: dict = {}    # filled from the command line, e.g. {"min_neighbors": 8}
+
+
+def detect(im: Imazing, tuned: bool = False) -> list[Rect]:
+    """detect_faces() always returns an (N, 4) array now -- (0, 4) when nothing is found.
+
+    `tuned` applies the command-line tuning. Re-scans of anonymized output deliberately use the
+    library defaults instead: a privacy check should never be *less* sensitive than the first pass.
+    """
+    rects = [tuple(int(v) for v in r) for r in im.detect_faces(**(_TUNING if tuned else {}))]
     return sorted(rects, key=lambda r: (r[0], r[1]))
 
 
@@ -58,102 +64,49 @@ def to_annotations(rects: list[Rect]) -> AnnotationSet:
 
 
 # --------------------------------------------------------------------------- #
-#  Region effects: each takes an Imazing *crop* and returns it modified
+#  Anonymizing: one region-aware imazing call per style
 # --------------------------------------------------------------------------- #
+MODES = ("gaussian", "pixelate", "blackout", "smiley")
+SOFT = dict(shape="ellipse", feather=0.25, expand=0.28)   # soft oval, a bit bigger than Haar's tight box
+EXPAND = SOFT["expand"]
+
+
 def odd(n: float) -> int:
     n = int(n)
     return n if n % 2 else n + 1
 
 
-def fx_gaussian(strength: float = 0.6):
-    """Kernel scales with the face, so a big face and a tiny one are both unrecognisable."""
-    def fx(c: Imazing) -> Imazing:
-        h, w = c.shape[:2]
-        return c.blur("gaussian", odd(max(9, min(w, h) * strength)))
-    return fx
+def anonymize(im: Imazing, rects: list[Rect], mode: str = "gaussian", ksize: int | None = None) -> Imazing:
+    """Return a copy of `im` with every face in `rects` anonymized.
 
-
-def fx_fixed_blur(ksize: int):
-    """The 'naive' version: a fixed kernel regardless of face size."""
-    return lambda c: c.blur("gaussian", ksize)
-
-
-def fx_pixelate(blocks: int = 9):
-    def fx(c: Imazing) -> Imazing:
-        h, w = c.shape[:2]
-        return (c.resize(width=blocks, height=max(1, round(blocks * h / w)))
-                 .resize(width=w, height=h, inter=cv2.INTER_NEAREST))
-    return fx
-
-
-def fx_blackout(c: Imazing) -> Imazing:
-    h, w = c.shape[:2]
-    return c.draw_rect(0, 0, w, h, color=(0, 0, 0), thickness=-1)
-
-
-def fx_smiley(c: Imazing) -> Imazing:
-    """Replace the face with an emoji, drawn using nothing but draw_circle()."""
-    h, w = c.shape[:2]
-    cx, cy, r = w // 2, h // 2, max(4, min(w, h) // 2 - 1)
-    c.draw_circle(cx, cy, r, color=(0, 205, 255), thickness=-1)                    # face
-    c.draw_circle(cx, cy, r, color=(20, 90, 150), thickness=max(1, r // 16))       # rim
-    for sx in (-1, 1):                                                             # eyes
-        c.draw_circle(cx + sx * int(r * 0.37), cy - int(r * 0.22), max(2, r // 8), (35, 30, 30), -1)
-    for t in np.linspace(math.radians(25), math.radians(155), 26):                 # smile (dots on an arc)
-        c.draw_circle(cx + int(r * 0.56 * math.cos(t)), cy + int(r * 0.12 + r * 0.46 * math.sin(t)),
-                      max(1, r // 15), (35, 30, 30), -1)
-    return c
-
-
-# name -> (effect, feather_edges)
-MODES = {
-    "gaussian": (fx_gaussian(), True),
-    "pixelate": (fx_pixelate(), True),
-    "blackout": (fx_blackout, False),
-    "smiley": (fx_smiley, False),
-}
-
-
-# --------------------------------------------------------------------------- #
-#  Compositing
-# --------------------------------------------------------------------------- #
-def pad_rect(rect: Rect, shape, side=0.22, top=0.38, bottom=0.18) -> Rect:
-    """Haar boxes are tight (brows -> chin). Grow them to cover forehead, ears and jaw."""
-    x, y, w, h = rect
-    ih, iw = shape[:2]
-    x0, x1 = max(0, int(x - w * side)), min(iw, int(x + w * (1 + side)))
-    y0, y1 = max(0, int(y - h * top)), min(ih, int(y + h * (1 + bottom)))
-    return x0, y0, x1 - x0, y1 - y0
-
-
-def feather_mask(w: int, h: int, feather: float = 0.22) -> np.ndarray:
-    m = np.zeros((h, w), np.float32)
-    cv2.ellipse(m, (w // 2, h // 2), (int(w * 0.47), int(h * 0.48)), 0, 0, 360, 1.0, -1)
-    k = odd(max(3, min(w, h) * feather))
-    return cv2.GaussianBlur(m, (k, k), 0)[..., None]
-
-
-def anonymize(im: Imazing, rects: list[Rect], effect, feather: bool = True) -> Imazing:
-    """Apply `effect` to each face region of a copy of `im` and return the copy.
-
-    Imazing's filters act on the whole frame, so each face is cropped out, run through
-    the imazing effect, then blended back with a soft elliptical mask.
+    Every style is a single call thanks to the region= keyword: no cropping, no masks, no blending.
     """
     out = im.clone()
-    for rect in rects:
-        x, y, w, h = pad_rect(rect, out.shape)
-        if w < 2 or h < 2:
-            continue
-        patch = effect(out.clone().crop(x, y, w, h)).to_numpy()
-        region = out.image[y:y + h, x:x + w]            # a view into the output frame
-        if feather:
-            m = feather_mask(w, h)
-            if region.ndim == 2:
-                m = m[..., 0]
-            region[:] = np.clip(patch * m + region * (1 - m), 0, 255).astype(np.uint8)
-        else:
-            region[:] = patch
+    if mode == "pixelate":
+        out.pixelate(9, region=rects, **SOFT)                      # blocks are relative to each face
+    elif mode == "gaussian":
+        for r in rects:                                            # kernel scaled to each face's size
+            out.blur("gaussian", odd(max(9, r[2] * 0.95)), region=r, **SOFT)
+    elif mode == "naive":                                          # fixed kernel, same for every face
+        out.blur("gaussian", ksize, region=rects, **SOFT)
+    elif mode == "blackout":
+        out.adjust_brightness_contrast(alpha=0, beta=0, region=rects, expand=EXPAND)   # alpha=0 -> pure black
+    elif mode == "smiley":
+        for x, y, w, h in rects:                                   # drawn straight onto the photo
+            _draw_smiley(out, x + w // 2, y + h // 2, max(4, int(max(w, h) * 0.62)))
+    else:
+        raise ValueError(mode)
     return out
+
+
+def _draw_smiley(im: Imazing, cx: int, cy: int, r: int) -> None:
+    im.draw_circle(cx, cy, r, color=(0, 205, 255), thickness=-1)                       # face
+    im.draw_circle(cx, cy, r, color=(20, 90, 150), thickness=max(1, r // 16))          # rim
+    for sx in (-1, 1):                                                                 # eyes
+        im.draw_circle(cx + sx * int(r * 0.37), cy - int(r * 0.22), max(2, r // 8), (35, 30, 30), -1)
+    for t in np.linspace(math.radians(25), math.radians(155), 26):                     # smile (dots on an arc)
+        im.draw_circle(cx + int(r * 0.56 * math.cos(t)), cy + int(r * 0.12 + r * 0.46 * math.sin(t)),
+                       max(1, r // 15), (35, 30, 30), -1)
 
 
 # --------------------------------------------------------------------------- #
@@ -306,9 +259,12 @@ def main():
     p.add_argument("--sample", choices=["astronaut", "crowd"], default="astronaut",
                    help="built-in photo when --image is omitted (crowd = multi-face stress test)")
     p.add_argument("--mode", choices=list(MODES), default="gaussian", help="style of the final saved photo")
-    p.add_argument("--out", default="outputs", help="output folder")
+    p.add_argument("--out", default="demo_output", help="output folder")
     p.add_argument("--no-gif", action="store_true")
+    p.add_argument("--min-neighbors", type=int, help="detector strictness (default 4); raise to cut false positives")
+    p.add_argument("--min-size", type=int, help="ignore faces smaller than this many pixels")
     args = p.parse_args()
+    _TUNING.update({k: v for k, v in (("min_neighbors", args.min_neighbors), ("min_size", args.min_size)) if v is not None})
 
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -323,26 +279,38 @@ def main():
     print(f"\n  imazing face-anonymizer demo\n  {'-' * 52}\n  input   {src}  ({w}x{h})")
 
     t0 = time.perf_counter()
-    rects = detect(im)
-    print(f"  detect  {len(rects)} face(s) in {(time.perf_counter() - t0) * 1000:.0f} ms")
+    rects = detect(im, tuned=True)
+    print(f"  detect  {len(rects)} face(s) in {(time.perf_counter() - t0) * 1000:.0f} ms"
+          + (f"   (tuning: {_TUNING})" if _TUNING else ""))
     for i, (x, y, fw, fh) in enumerate(rects, 1):
         print(f"            #{i}  x={x:<5} y={y:<5} w={fw:<4} h={fh}")
     if not rects:
         print("\n  No faces found - nothing to anonymize. Try a clearer, front-facing photo.\n")
         return
 
-    results = {name: anonymize(im, rects, fx, feather) for name, (fx, feather) in MODES.items()}
-    naive = anonymize(im, rects, fx_fixed_blur(5))
-    remaining = {name: len(detect(img)) for name, img in results.items()}
-    naive_remaining = len(detect(naive))
-
-    print(f"\n  re-scan of each anonymized image  (started with {len(rects)})")
-    pads = [pad_rect(r, im.shape) for r in rects]
+    results = {name: anonymize(im, rects, name) for name in MODES}
+    naive = anonymize(im, rects, "naive", ksize=5)
+    pads = [(x - w * EXPAND, y - h * EXPAND, w * (1 + 2 * EXPAND), h * (1 + 2 * EXPAND)) for x, y, w, h in rects]
     on_region = lambda d: any(px <= d[0] + d[2] / 2 <= px + pw and py <= d[1] + d[3] / 2 <= py + ph
                               for px, py, pw, ph in pads)
-    emoji_hit = remaining["smiley"] > 0 and all(on_region(d) for d in detect(results["smiley"]))
+
+    def rescan(img: Imazing) -> tuple[int, int]:
+        """(detections at the anonymized spots, detections elsewhere), at library-default sensitivity."""
+        found = detect(img)
+        inside = sum(1 for d in found if on_region(d))
+        return inside, len(found) - inside
+
+    scans = {name: rescan(img) for name, img in results.items()}
+    remaining = {name: s[0] for name, s in scans.items()}
+    elsewhere = {name: s[1] for name, s in scans.items()}
+    naive_remaining = rescan(naive)[0]
+
+    print(f"\n  re-scan of each anonymized image  (started with {len(rects)})")
+    emoji_hit = remaining["smiley"] > 0          # `remaining` only counts detections at the anonymized spots
     for name, n in remaining.items():
         note = "OK" if n == 0 else "<-- something still looks like a face"
+        if elsewhere[name]:
+            note += f"   (+{elsewhere[name]} elsewhere, outside the anonymized areas - not counted)"
         if name == "smiley" and emoji_hit:
             note = "<-- the hit sits on the emoji (Haar reads it as a face); the real face is gone"
         print(f"    {name:<10} {n} face(s) detected   {note}")
@@ -350,7 +318,7 @@ def main():
 
     print("\n  blur-strength sweep (fixed gaussian kernel on every face)")
     for k in (3, 5, 9, 15, 25, 41, 61, 91):
-        n = len(detect(anonymize(im, rects, fx_fixed_blur(k))))
+        n = rescan(anonymize(im, rects, "naive", ksize=k))[0]
         print(f"    ksize {k:>3}   {bar(n, len(rects)):<24} {n} detected")
 
     final = results[args.mode]

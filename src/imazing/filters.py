@@ -3,6 +3,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from ._regions import regional
 from ._validation import requires_image, as_gray
 
 
@@ -77,6 +78,7 @@ class FilterMixin:
     """Handles Blurs, Edges, Noise, and Segmentation"""
 
     @requires_image
+    @regional
     def blur(self, method='gaussian', ksize=5):
         """Methods: gaussian, median, box, bilateral."""
         if ksize % 2 == 0: ksize += 1 # Kernel must be odd
@@ -91,6 +93,24 @@ class FilterMixin:
         return self
 
     @requires_image
+    @regional
+    def pixelate(self, blocks=12):
+        """Mosaic effect: the image (or region) is reduced to ``blocks`` blocks across its
+        width, with the block rows following its aspect ratio.
+
+        Because ``blocks`` is relative to the area being pixelated, the same value gives
+        comparable results on a small face and a large one when used with ``region=``."""
+        if blocks < 1:
+            raise ValueError(f"blocks must be at least 1, got {blocks}.")
+        h, w = self.image.shape[:2]
+        bw = min(int(blocks), w)
+        bh = max(1, min(h, round(bw * h / w)))
+        small = cv2.resize(self.image, (bw, bh), interpolation=cv2.INTER_AREA)
+        self.image = cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
+        return self
+
+    @requires_image
+    @regional
     def sharpen(self):
         kernel = np.array([[0, -1, 0], 
                            [-1, 5,-1], 
@@ -110,6 +130,7 @@ class FilterMixin:
         return self
 
     @requires_image
+    @regional
     def morphological(self, op='erode', ksize=3, iterations=1):
         kernel = np.ones((ksize, ksize), np.uint8)
         if op not in _MORPHS :
@@ -122,6 +143,7 @@ class FilterMixin:
         return self
 
     @requires_image
+    @regional
     def denoise(self, strength=10):
         """Removes noise while keeping details."""
         if self.image.ndim == 3 and self.image.shape[2] == 4:
@@ -160,6 +182,7 @@ class FilterMixin:
         return self
 
     @requires_image
+    @regional
     def add_noise(self, noise_type="gaussian"):
         """Adds noise in-place. Works on both grayscale and color images."""
         if noise_type not in _NOISE_TYPES :

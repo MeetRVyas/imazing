@@ -148,10 +148,27 @@ def faces(
     input: Path = _INPUT_ARG,
     output: Path = _OUTPUT_ARG,
     cascade: Optional[Path] = typer.Option(None, help="Path to a custom Haar cascade XML file."),
+    scale_factor: Optional[float] = typer.Option(
+        None, help="Image-pyramid step, must be > 1 (default 1.1). Smaller is more thorough but slower."
+    ),
+    min_neighbors: Optional[int] = typer.Option(
+        None, help="Overlapping detections needed to accept a face (default 4). Raise it to cut false positives."
+    ),
+    min_size: Optional[int] = typer.Option(None, help="Ignore faces smaller than this many pixels."),
 ):
     """Detect faces and save a copy with bounding boxes drawn around them."""
     im = _load_or_exit(input)
-    detections = im.detect_faces(cascade_path=str(cascade) if cascade else None)
+    # Only forward options the user actually set, so library defaults stay the single source of truth.
+    tuning = {
+        name: value
+        for name, value in (("scale_factor", scale_factor), ("min_neighbors", min_neighbors), ("min_size", min_size))
+        if value is not None
+    }
+    try:
+        detections = im.detect_faces(cascade_path=str(cascade) if cascade else None, **tuning)
+    except (FileNotFoundError, ImazingError, ValueError) as e:
+        typer.secho(f"Error: {e}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
     for (x, y, w, h) in detections:
         im.draw_rect(int(x), int(y), int(w), int(h))
     typer.echo(f"Found {len(detections)} face(s).")

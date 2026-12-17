@@ -153,6 +153,59 @@ class TestFacesCommand:
         assert result.exit_code == 0
         assert "Found 1 face(s)" in result.stdout
 
+    def test_faces_forwards_tuning_options_to_detect_faces(self, input_image_path, tmp_path, monkeypatch):
+        import numpy as np
+
+        import imazing.cli as cli_module
+
+        captured = {}
+
+        def fake_detect(self, cascade_path=None, **kwargs):
+            captured.update(kwargs)
+            return np.empty((0, 4), dtype=np.int32)
+
+        monkeypatch.setattr(cli_module.Imazing, "detect_faces", fake_detect)
+        out = tmp_path / "faces.jpg"
+        result = runner.invoke(
+            app,
+            ["faces", str(input_image_path), str(out),
+             "--scale-factor", "1.3", "--min-neighbors", "8", "--min-size", "40"],
+        )
+        assert result.exit_code == 0
+        assert captured == {"scale_factor": 1.3, "min_neighbors": 8, "min_size": 40}
+        assert "Found 0 face(s)" in result.stdout
+
+    def test_faces_leaves_unset_options_to_the_library_defaults(self, input_image_path, tmp_path, monkeypatch):
+        import numpy as np
+
+        import imazing.cli as cli_module
+
+        captured = {}
+
+        def fake_detect(self, cascade_path=None, **kwargs):
+            captured.update(kwargs)
+            return np.empty((0, 4), dtype=np.int32)
+
+        monkeypatch.setattr(cli_module.Imazing, "detect_faces", fake_detect)
+        result = runner.invoke(app, ["faces", str(input_image_path), str(tmp_path / "faces.jpg")])
+        assert result.exit_code == 0
+        assert captured == {}
+
+    def test_faces_missing_cascade_fails_cleanly(self, input_image_path, tmp_path):
+        result = runner.invoke(
+            app, ["faces", str(input_image_path), str(tmp_path / "faces.jpg"), "--cascade", str(tmp_path / "nope.xml")]
+        )
+        assert result.exit_code == 1
+        assert "error" in result.output.lower()
+        assert "Traceback" not in result.output
+
+    def test_faces_invalid_scale_factor_fails_cleanly(self, input_image_path, tmp_path):
+        result = runner.invoke(
+            app, ["faces", str(input_image_path), str(tmp_path / "faces.jpg"), "--scale-factor", "1.0"]
+        )
+        assert result.exit_code == 1
+        assert "scale_factor" in result.output
+
 
 class TestOcrCommand:
     @requires_ocr

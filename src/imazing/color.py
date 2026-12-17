@@ -3,6 +3,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from ._regions import regional
 from ._validation import requires_image, convert_to, VALID_COLOR_SPACES
 
 
@@ -29,17 +30,20 @@ class ColorMixin:
         return self
 
     @requires_image
+    @regional
     def adjust_brightness_contrast(self, alpha=1.0, beta=0):
         """alpha: contrast (1.0-3.0), beta: brightness (0-100)."""
         self.image = cv2.convertScaleAbs(self.image, alpha=alpha, beta=beta)
         return self
 
     @requires_image
+    @regional
     def invert(self):
         self.image = cv2.bitwise_not(self.image)
         return self
 
     @requires_image
+    @regional
     def histogram_equalization(self):
         """Improves contrast. Works on any color space (not just BGR) by
         equalizing luminance via a BGR/YUV round-trip, and leaves an

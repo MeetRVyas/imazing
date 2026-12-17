@@ -71,6 +71,130 @@ class TestDetectFaces:
         faces = Imazing(bgra_image).detect_faces()
         assert hasattr(faces, "__len__")
 
+    def test_no_faces_gives_an_empty_n_by_4_array(self):
+        """Used to be a bare ``()`` when nothing was found and an ndarray otherwise."""
+        faces = Imazing(np.full((120, 120, 3), 127, dtype=np.uint8)).detect_faces()
+        assert isinstance(faces, np.ndarray)
+        assert faces.shape == (0, 4)
+        assert faces.dtype == np.int32
+        assert [tuple(f) for f in faces] == []
+
+    def test_accepts_a_pathlib_cascade_path(self, color_image):
+        from pathlib import Path
+
+        path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
+        faces = Imazing(color_image).detect_faces(cascade_path=path)
+        assert faces.shape[1:] == (4,)
+
+    def test_tuning_arguments_do_not_break_a_real_detection(self, color_image):
+        faces = Imazing(color_image).detect_faces(scale_factor=1.2, min_neighbors=6, min_size=30, max_size=(90, 90))
+        assert faces.shape[1:] == (4,)
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"scale_factor": 1.0},
+            {"scale_factor": 0.5},
+            {"min_neighbors": -1},
+            {"min_size": 0},
+            {"min_size": "big"},
+            {"max_size": (10,)},
+            {"max_size": (-5, 20)},
+        ],
+    )
+    def test_invalid_tuning_values_raise_value_error(self, color_image, kwargs):
+        with pytest.raises(ValueError):
+            Imazing(color_image).detect_faces(**kwargs)
+
+    def test_missing_cascade_file_raises_file_not_found(self, color_image, tmp_path):
+        with pytest.raises(FileNotFoundError, match="nope.xml"):
+            Imazing(color_image).detect_faces(cascade_path=str(tmp_path / "nope.xml"))
+
+    def test_corrupt_cascade_file_raises_imazing_error(self, color_image, tmp_path):
+        """Depending on the OpenCV build, a bad file either raises or loads empty; both become ImazingError."""
+        from imazing.exceptions import ImazingError
+
+        bad = tmp_path / "bad.xml"
+        bad.write_text("this is not a cascade")
+        with pytest.raises(ImazingError, match="bad.xml"):
+            Imazing(color_image).detect_faces(cascade_path=str(bad))
+
+
+class _FakeCascade:
+    """Stands in for cv2.CascadeClassifier and records how it is used."""
+
+    instances = 0
+    calls = []
+
+    def __init__(self, path):
+        type(self).instances += 1
+
+    def empty(self):
+        return False
+
+    def detectMultiScale(self, gray, **kwargs):
+        type(self).calls.append(kwargs)
+        return np.array([[1, 2, 3, 4]])
+
+
+@pytest.fixture
+def fake_cascade(monkeypatch):
+    import imazing.features as features_module
+
+    def reset():
+        features_module._cascade_cache.__dict__.pop("items", None)   # never let a fake leak into other tests
+
+    reset()
+    _FakeCascade.instances, _FakeCascade.calls = 0, []
+    monkeypatch.setattr(features_module.cv2, "CascadeClassifier", _FakeCascade)
+    yield _FakeCascade
+    reset()
+
+
+class TestDetectFacesCascadeHandling:
+    def test_cascade_is_built_once_and_reused_across_calls(self, color_image, fake_cascade):
+        im = Imazing(color_image)
+        for _ in range(3):
+            im.detect_faces()
+        assert fake_cascade.instances == 1
+        assert len(fake_cascade.calls) == 3
+
+    def test_each_cascade_path_gets_its_own_cache_entry(self, color_image, fake_cascade, tmp_path):
+        custom = tmp_path / "custom.xml"
+        custom.write_text("<x/>")
+        im = Imazing(color_image)
+        im.detect_faces()
+        im.detect_faces(cascade_path=str(custom))
+        im.detect_faces(cascade_path=str(custom))
+        assert fake_cascade.instances == 2
+
+    def test_cache_is_per_thread_because_classifiers_are_not_thread_safe(self, color_image, fake_cascade):
+        import threading
+
+        im = Imazing(color_image)
+        im.detect_faces()
+        worker = threading.Thread(target=im.detect_faces)
+        worker.start()
+        worker.join()
+        assert fake_cascade.instances == 2
+
+    def test_defaults_match_the_historic_hardcoded_values(self, color_image, fake_cascade):
+        Imazing(color_image).detect_faces()
+        assert fake_cascade.calls[-1] == {"scaleFactor": 1.1, "minNeighbors": 4}
+
+    def test_tuning_arguments_are_forwarded_to_opencv(self, color_image, fake_cascade):
+        Imazing(color_image).detect_faces(scale_factor=1.25, min_neighbors=7, min_size=30, max_size=(200, 150))
+        assert fake_cascade.calls[-1] == {
+            "scaleFactor": 1.25,
+            "minNeighbors": 7,
+            "minSize": (30, 30),
+            "maxSize": (200, 150),
+        }
+
+    def test_result_is_a_normalised_int32_array(self, color_image, fake_cascade):
+        faces = Imazing(color_image).detect_faces()
+        assert faces.dtype == np.int32 and faces.tolist() == [[1, 2, 3, 4]]
+
 
 @requires_qr
 @requires_qrcode_lib

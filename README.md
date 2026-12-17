@@ -29,7 +29,7 @@ Imazing provides a chainable, in-place API for building image-processing workflo
 | Category | Capabilities |
 |---|---|
 | **Image input & capture** | Load from files, URLs, bytes, base64 data URIs, and NumPy arrays; capture from screen, clipboard, and webcam |
-| **Geometry & transformations** | Resize, crop, rotate, flip, pad, perspective warp |
+| **Geometry & transformations** | Resize, crop, blur, rotate, flip, pad, perspective warp |
 | **Color & filtering** | Color-space conversion, brightness/contrast adjustment, histogram equalization, blur, sharpen, denoise, noise, and morphological operations |
 | **Segmentation** | Thresholding, edge detection, and background removal |
 | **Detection & recognition** | Haar-cascade face detection, contour detection, template matching, QR code and barcode decoding, and OCR |
