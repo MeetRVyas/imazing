@@ -92,17 +92,17 @@ class GeometryMixin:
         _AUGMENTATION_TYPES = {
             'flip' : ("flip", self.flip, {"horizontal" : random.choice([True, False]), "vertical" : random.choice([True, False])}),
             'rotate' : ("rotate", self.rotate, {"angle" : random.uniform(-15, 15)}),
-            'noise' : ("adjust_brightness_contrast", self.adjust_brightness_contrast, {"alpha" : 1.0, "beta" : random.uniform(-30, 30)}),
-            'brightness' : ("add_noise", self.add_noise, {})
+            'noise' : ("add_noise", self.add_noise, {}),
+            'brightness' : ("adjust_brightness_contrast", self.adjust_brightness_contrast, {"alpha" : 1.0, "beta" : random.uniform(-30, 30)})
         }
         _available_types = []
-        for type in _AUGMENTATION_TYPES.keys() :
-            if hasattr(self, _AUGMENTATION_TYPES.get(type, ["__none"])[0]) :
+        for type, (method_name, _, _) in _AUGMENTATION_TYPES.items() :
+            if hasattr(self, method_name) :
                 _available_types.append(type)
             else :
                 warnings.warn(
                     f"{type} augmentation is unavailable because "
-                    "'adjust_brightness_contrast' is not implemented.",
+                    f"'{method_name}' is not implemented.",
                     UserWarning
                 )
 

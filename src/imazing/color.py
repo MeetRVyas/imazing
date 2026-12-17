@@ -32,8 +32,19 @@ class ColorMixin:
     @requires_image
     @regional
     def adjust_brightness_contrast(self, alpha=1.0, beta=0):
-        """alpha: contrast (1.0-3.0), beta: brightness (0-100)."""
-        self.image = cv2.convertScaleAbs(self.image, alpha=alpha, beta=beta)
+        """``out = alpha * pixel + beta``, clipped to the valid range.
+
+        alpha: contrast gain (1.0 = unchanged, below 1.0 lowers contrast), beta: brightness
+        offset (negative darkens). The alpha channel of a BGRA image is left untouched.
+        """
+        def scale(img):
+            img = np.ascontiguousarray(img)
+            return cv2.addWeighted(img, alpha, img, 0, beta)  # saturates; no abs()
+
+        if self.image.ndim == 3 and self.image.shape[2] == 4:
+            self.image = np.dstack([scale(self.image[:, :, :3]), self.image[:, :, 3]])
+        else:
+            self.image = scale(self.image)
         return self
 
     @requires_image

@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 
 from .core import Imazing
+from ._validation import NEVER_FORWARD
 from .annotations import AnnotationSet, BoundingBox, Polygon, Keypoints, Mask
 
 
@@ -171,7 +172,11 @@ class AnnotatedImage:
     # --- Delegate everything else straight to the underlying image ----------
 
     def __getattr__(self, name):
-        attr = getattr(self.image, name)
+        # Only reached when normal lookup fails. Guard against recursion on a half-built
+        # instance (unpickling, copy) and never forward the copy/pickle protocol names.
+        if name in NEVER_FORWARD or "image" not in self.__dict__:
+            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+        attr = getattr(self.__dict__["image"], name)
         if callable(attr):
             def wrapper(*args, **kwargs):
                 result = attr(*args, **kwargs)

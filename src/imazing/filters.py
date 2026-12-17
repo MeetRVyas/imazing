@@ -32,11 +32,10 @@ _MORPHS = {
 }
 
 def _apply_sobel(img) :
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img
-    sobelx = cv2.Sobel(gray, cv2.CV_64F, 1, 0, ksize=5)
-    sobely = cv2.Sobel(gray, cv2.CV_64F, 0, 1, ksize=5)
-    img = cv2.magnitude(sobelx, sobely)
-    return np.uint8(img)
+    sobelx = cv2.Sobel(img, cv2.CV_64F, 1, 0, ksize=5)
+    sobely = cv2.Sobel(img, cv2.CV_64F, 0, 1, ksize=5)
+    # Saturate: np.uint8() on magnitudes above 255 wraps around, drawing strong edges dark.
+    return np.clip(cv2.magnitude(sobelx, sobely), 0, 255).astype(np.uint8)
 
 _EDGE_DETECTION_METHODS = {
     "canny" : lambda img, t1, t2 : cv2.Canny(img, t1, t2),
@@ -49,20 +48,27 @@ _THRESHOLD_TYPES = {
     "default" : lambda img, val : cv2.threshold(img, val, 255, cv2.THRESH_BINARY)[1]
 }
 
-def _apply_gaussian_noise(img) :
+# Default strengths. Gaussian `amount` is the noise *variance* on a 0-1 intensity scale (the
+# scikit-image convention), so 0.01 is sigma = 0.1, about 25 grey levels. The old hard-coded
+# 0.1 meant sigma ~ 80 levels before clipping, which wipes out most images.
+_DEFAULT_NOISE_AMOUNT = {"gaussian": 0.01, "salt_pepper": 0.04}
+
+
+def _apply_gaussian_noise(img, amount) :
     mean = 0
-    var = 0.1
-    sigma = var**0.5
+    sigma = amount ** 0.5
     # img.shape works whether the image is (h, w) grayscale
     # or (h, w, c) color -- no need to unpack channel count.
     gauss = np.random.normal(mean, sigma, img.shape)
     noisy = img.astype(np.float64) + (gauss * 255)
     return np.clip(noisy, 0, 255).astype(np.uint8)
-    
-def _apply_salt_pepper_noise(img) :
+
+def _apply_salt_pepper_noise(img, amount) :
     # Vectorized: a Python-level double loop here would be a real
     # bottleneck if this is ever called per-frame via VideoStream.
-    prob = 0.02
+    # `amount` is the total fraction of pixels hit, split evenly between salt and pepper.
+    prob = amount / 2
+    img = img.copy()
     rnd = np.random.random(img.shape[:2])
     img[rnd < prob] = 0
     img[rnd > 1 - prob] = 255
@@ -126,7 +132,11 @@ class FilterMixin:
                 f"Valid methods are: {', '.join(_EDGE_DETECTION_METHODS.keys())}."
             )
         else :
-            self.image = _EDGE_DETECTION_METHODS.get(method)(self.image, t1, t2)
+            source = self.image
+            if method == "sobel":  # Sobel is defined on one channel
+                source = as_gray(self.image, self.color_space)
+            self.image = _EDGE_DETECTION_METHODS.get(method)(source, t1, t2)
+            self.color_space = "GRAY"  # the result is a single-channel edge map
         return self
 
     @requires_image
@@ -168,6 +178,7 @@ class FilterMixin:
                 f"Valid types are: {', '.join(_THRESHOLD_TYPES.keys())}."
             )
         self.image = _THRESHOLD_TYPES.get(type)(gray, val=val)
+        self.color_space = "GRAY"  # the result is a single-channel mask
         return self
 
     @requires_image
@@ -183,13 +194,32 @@ class FilterMixin:
 
     @requires_image
     @regional
-    def add_noise(self, noise_type="gaussian"):
-        """Adds noise in-place. Works on both grayscale and color images."""
+    def add_noise(self, noise_type="gaussian", amount=None):
+        """Adds noise in-place. Works on both grayscale and color images.
+
+        ``amount`` sets the strength; ``None`` uses the default for the noise type.
+
+        - ``"gaussian"``: the noise variance on a 0-1 intensity scale (default 0.01, about
+          25 grey levels of standard deviation).
+        - ``"salt_pepper"``: the total fraction of pixels replaced by black or white, split
+          evenly between the two (default 0.04, i.e. 2% salt and 2% pepper).
+        """
         if noise_type not in _NOISE_TYPES :
             raise ValueError(
                 f"Noise type '{noise_type}' is not supported. "
                 f"Valid types are: {', '.join(_NOISE_TYPES.keys())}."
             )
-        else :
-            self.image = _NOISE_TYPES.get(noise_type)(self.image)
+        if amount is None:
+            amount = _DEFAULT_NOISE_AMOUNT[noise_type]
+        else:
+            try:
+                amount = float(amount)
+            except (TypeError, ValueError):
+                raise ValueError(f"amount must be a number, got {amount!r}.") from None
+            upper = 1.0 if noise_type == "salt_pepper" else float("inf")
+            if not (0 <= amount <= upper):
+                raise ValueError(
+                    f"amount for '{noise_type}' noise must be between 0 and {upper:g}, got {amount}."
+                )
+        self.image = _NOISE_TYPES.get(noise_type)(self.image, amount)
         return self

@@ -29,6 +29,22 @@ def requires_image(method):
     return wrapper
 
 
+# Attribute forwarding -----------------------------------------------------
+# Imazing and AnnotatedImage forward unknown attributes to the object they wrap, so
+# `img.mean()` or `np.asarray(img)` just work. These names must never be forwarded:
+# copy.copy / copy.deepcopy / pickle probe them on the *instance*. Forwarding hands
+# them the wrapped array's own implementations (so `deepcopy(Imazing)` returned a bare
+# ndarray), and probing a half-built instance -- exactly what unpickling does -- used to
+# recurse forever, because the forwarder itself needs `self.image`.
+NEVER_FORWARD = frozenset({
+    "image",
+    "__copy__", "__deepcopy__",
+    "__getstate__", "__setstate__",
+    "__reduce__", "__reduce_ex__",
+    "__getnewargs__", "__getnewargs_ex__", "__getinitargs__",
+})
+
+
 # Color-space bookkeeping ------------------------------------------------
 VALID_COLOR_SPACES = ('GRAY', 'BGR', 'RGB', 'HSV', 'LAB', 'BGRA', 'YUV')
 
@@ -78,6 +94,10 @@ def convert_to(image, current, target):
         raise ValueError(f"Unknown source color space '{current}'.")
     if target not in VALID_COLOR_SPACES:
         raise ValueError(f"Unknown target color space '{target}'.")
+    if image.ndim == 2 or (image.ndim == 3 and image.shape[2] == 1):
+        # A single-channel array can only be gray, whatever its label claims. Trusting
+        # the shape keeps a stale label from sending cvtColor a 2-D array it can't convert.
+        current = 'GRAY'
     if current == target:
         return image
     if current != 'BGR':

@@ -75,9 +75,27 @@ def timed(name: str):
         TIMINGS[name] = time.perf_counter() - t
 
 
+def encode(img: Imazing, fmt: str = ".webp", quality: int = 72) -> str:
+    """Data URI via Imazing's own exporter. Newer imazing accepts `quality`, which keeps the
+    report a third of the size; 1.0.1 doesn't, so fall back to its encoder default."""
+    try:
+        return img.to_base64(fmt, quality=quality)
+    except TypeError:
+        return img.to_base64(fmt)
+
+
 def thumb(arr: np.ndarray, width: int, fmt: str = ".webp") -> str:
-    """Any array -> small data URI, using Imazing's own exporter."""
-    return Imazing(arr).resize(width=width).to_base64(fmt)
+    """Any array -> small data URI."""
+    return encode(Imazing(arr).resize(width=width), fmt)
+
+
+def heavy_noise(img: Imazing) -> Imazing:
+    """Gaussian noise strong enough to hurt. Newer imazing defaults to a moderate 0.01 variance
+    and takes `amount`; 1.0.1 had no parameter and always used 0.1, so this is the same there."""
+    try:
+        return img.add_noise("gaussian", amount=0.1)
+    except TypeError:
+        return img.add_noise("gaussian")
 
 
 def heat_overlay(base: np.ndarray, field: np.ndarray, cmap: int, alpha: float = 0.62) -> np.ndarray:
@@ -185,7 +203,8 @@ def pass_structure(C):
     density = float((canny > 0).mean() * 100)
 
     otsu = work.clone().segment_threshold("otsu").to_numpy()
-    # imazing 1.0.1 leaves `color_space == "BGR"` after single-channel ops, so re-wrap before chaining on
+    # imazing <= 1.0.1 leaves `color_space == "BGR"` after single-channel ops, so re-wrap before
+    # chaining on. Harmless on newer versions, which track it correctly.
     closed = Imazing(otsu).morphological("close", ksize=5)
     contours = closed.detect_contours(min_area=0.002 * h * w)
     rects = sorted((cv2.boundingRect(c) for c in contours), key=lambda r: -r[2] * r[3])
@@ -295,7 +314,7 @@ STRESSES = [
     ("Shrunk to 30%", lambda i: i.resize(width=max(32, int(i.shape[1] * 0.3)))),
     ("Gaussian blur, 9 px", lambda i: i.blur("gaussian", ksize=9)),
     ("Salt-and-pepper noise", lambda i: i.add_noise("salt_pepper")),
-    ("Heavy gaussian noise", lambda i: i.add_noise("gaussian")),
+    ("Heavy gaussian noise", heavy_noise),
     ("Rotated 8 degrees", lambda i: i.rotate(8)),
     ("Dimmed and flattened", lambda i: i.adjust_brightness_contrast(alpha=0.5, beta=-10)),
     ("Mirrored", lambda i: i.flip()),
@@ -831,7 +850,7 @@ def main() -> int:
     headline, findings = diagnose(R)
 
     def fit(arr, fmt=".webp"):
-        return Imazing(arr).resize(width=disp_w).to_base64(fmt)
+        return encode(Imazing(arr).resize(width=disp_w), fmt)
     layers = [("specimen", "Specimen", "The image as analysed. Pick a layer to peel it apart, then drag the strength slider to blend it in.", fit(work.to_numpy()))]
     for k, lab, cap, arr in C["layers"]:
         layers.append((k, lab, cap, fit(arr, ".png" if k in ("edges", "threshold") else ".webp")))

@@ -23,9 +23,15 @@ class AnalysisMixin:
         }
 
     @requires_image
-    def compute_hash(self, size=8):
-        """Perceptive hash for duplicate detection (aHash)."""
-        resized = cv2.resize(self.image, (size, size))
+    def compute_hash(self, size=8, interpolation=cv2.INTER_AREA):
+        """Perceptive hash for duplicate detection (aHash).
+
+        The image is shrunk to ``size`` x ``size`` with area averaging, which is what keeps the
+        hash stable under small rotations, resizes and recompression. Pass
+        ``interpolation=cv2.INTER_LINEAR`` to reproduce hashes made by imazing <= 1.0.1, which
+        sampled the image sparsely and drifted far more.
+        """
+        resized = cv2.resize(self.image, (size, size), interpolation=interpolation)
         gray = as_gray(resized, self.color_space)
         avg = gray.mean()
         diff = gray > avg
