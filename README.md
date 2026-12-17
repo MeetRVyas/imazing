@@ -14,7 +14,7 @@
 
 imazing is a computer-vision toolkit built on OpenCV and NumPy. It puts loading, transforms, filters, detection, OCR, drawing, annotation-aware augmentation and dataset conversion behind one chainable API, with a command-line tool for quick jobs.
 
-**[Full API reference](docs/API.md)**
+**[API reference](docs/API.md)** · **[Guides](docs/guides)** · **[Known issues](docs/known-issues.md)**
 
 </div>
 
@@ -22,36 +22,26 @@ imazing is a computer-vision toolkit built on OpenCV and NumPy. It puts loading,
 
 OpenCV workflows tend to accumulate the same handful of steps: load an image, transform it, filter it, run some detection, pull the result back out. Doing that in raw OpenCV means rewriting loader boilerplate and re-wiring the same four or five calls in every script. Imazing wraps those steps behind one object with a chainable API, so a five-step pipeline reads as one expression.
 
-## Features
-
-- **Chainable by design.** Every call returns the same object, so `resize().blur().adjust_brightness_contrast().save()` reads like a pipeline, not a script.
-- **Loads from anywhere.** Local files, URLs, raw bytes, base64 data URIs, or NumPy arrays, with Unicode paths handled.
-- **Detection built in.** Haar-cascade face detection, contour detection, template matching, and QR/barcode decoding, no extra wiring.
-- **OCR through Tesseract.** Pull text off an image with one call, once the `ocr` extra is installed.
-- **Annotation-aware geometry.** Boxes, polygons, keypoints and masks move with the image.
-- **Reproducible pipelines.** Compose random augmentations with a seed.
-- **Dataset tools.** Validate, deduplicate, split, and convert between COCO, YOLO, Pascal VOC, mask folders and class folders.
-- **A CLI for the quick jobs.** `imazing resize`, `convert`, `blur`, `edges`, `faces`, `ocr`, and `qr` cover the cases where a whole Python file feels like overkill.
-
 ## Supported operations
+
+Imazing provides a chainable, in-place API for building image-processing workflows. Beyond individual image operations, it also supports annotation-aware transformations, reproducible augmentation, dataset management, and video processing.
 
 | Category | Capabilities |
 |---|---|
-| **Image loading** | Local files, URLs, raw bytes, base64 data URIs, and NumPy arrays |
-| **Transformations** | Resize, rotate, blur, brightness/contrast adjustment, and color-space conversion |
-| **Image analysis** | Edge detection, contour detection, and template matching |
-| **Object detection** | Haar-cascade face detection |
-| **Decoding** | QR code and barcode decoding |
-| **Text extraction** | OCR using Tesseract |
-| **Capture** | Screen, clipboard, and webcam capture |
-| **Export** | Save processed images and convert image formats |
+| **Image input & capture** | Load from files, URLs, bytes, base64 data URIs, and NumPy arrays; capture from screen, clipboard, and webcam |
+| **Geometry & transformations** | Resize, crop, rotate, flip, pad, perspective warp |
+| **Color & filtering** | Color-space conversion, brightness/contrast adjustment, histogram equalization, blur, sharpen, denoise, noise, and morphological operations |
+| **Segmentation** | Thresholding, edge detection, and background removal |
+| **Detection & recognition** | Haar-cascade face detection, contour detection, template matching, QR code and barcode decoding, and OCR |
+| **Drawing & compositing** | Draw rectangles, circles, and text; overlay images |
+| **Image analysis** | Image statistics, perceptual hashing, and visual inspection reports |
+| **Annotations & augmentation** | Bounding boxes, polygons, keypoints, and masks; annotation-aware geometry and reproducible augmentation pipelines |
+| **Dataset management** | Loading, validation, filtering, deduplication, batching, splitting, and dataset statistics |
+| **Dataset conversion** | COCO, YOLO, Pascal VOC, image/mask folders, and class-folder datasets |
+| **Video processing** | Read frames from cameras, video files, and stream URLs; process and record video |
+| **Command-line interface** | Image inspection, resizing, conversion, rotation, blur, edge and face detection, OCR, and QR/barcode decoding |
 
-Optional capabilities can be installed independently using extras:
-
-- `ocr` — Tesseract-based text extraction
-- `qr` — QR code and barcode decoding
-- `desktop` — Desktop capture functionality
-- `full` — All optional capabilities
+Transformations and drawing operations modify the image in place and return the same object for chaining. Use `clone()` to preserve the original.
 
 ## Quick start
 
@@ -125,6 +115,23 @@ imazing --help
 
 For development: `pip install -e ".[dev]"`, then `pytest -q`.
 
+## Optional dependencies
+
+The core installation includes the image-processing API and CLI. Optional features can be installed independently:
+
+| Extra | Install | Enables | System requirement |
+|---|---|---|---|
+| `ocr` | `pip install "imazing[ocr]"` | OCR with Tesseract (`ocr_text()`) | Tesseract executable and language data |
+| `qr` | `pip install "imazing[qr]"` | QR code and barcode decoding (`decode_qr_barcode()`) | ZBar shared library (`libzbar0` on Debian/Ubuntu) |
+| `desktop` | `pip install "imazing[desktop]"` | Screen capture (`Imazing.capture_screen()`) | Active desktop session |
+| `full` | `pip install "imazing[full]"` | All optional features above | All applicable system requirements |
+
+**Note:** Optional extras install Python dependencies, not external system binaries. Tesseract and ZBar must be installed separately.
+
+On Linux, clipboard image capture also requires `xclip` or `wl-clipboard`. Minimal Linux systems and containers may need additional OpenCV system libraries, such as `libgl1` and `libglib2.0-0`.
+
+Avoid installing another OpenCV package, such as `opencv-python`, alongside `opencv-contrib-python`, as both provide the same `cv2` module.
+
 ## How it fits together
 
 ```mermaid
@@ -178,15 +185,18 @@ Extract text from images with a single call:
   </tr>
 </table>
 
-## Good to know
+## Documentation
 
-- Images use OpenCV's **BGR** channel order, so `(0, 0, 255)` is red.
-- Methods modify the image **in place**. Call `clone()` to keep the original.
-- Pass file paths as strings: `Imazing(str(path))`.
-- `flip(vertical=True)` flips both axes. For vertical only, use `flip(horizontal=False, vertical=True)`.
-- After `segment_threshold()` or `detect_edges()`, set `img.color_space = "GRAY"` before further analysis.
+| Page | Covers |
+|---|---|
+| [API reference](https://github.com/MeetRVyas/imazing/blob/main/docs/API.md) | Loading, transforms, filters, detection, drawing, analysis |
+| [Annotations](https://github.com/MeetRVyas/imazing/blob/main/docs/guides/annotations.md) | Boxes, polygons, keypoints, masks, `AnnotatedImage` |
+| [Pipelines](https://github.com/MeetRVyas/imazing/blob/main/docs/guides/pipelines.md) | Reproducible random augmentation |
+| [Datasets](https://github.com/MeetRVyas/imazing/blob/main/docs/guides/datasets.md) | COCO, YOLO, Pascal VOC, mask and class folders |
+| [Video](https://github.com/MeetRVyas/imazing/blob/main/docs/guides/video.md) | Reading and writing frames |
+| [Command line](https://github.com/MeetRVyas/imazing/blob/main/docs/guides/cli.md) | The `imazing` command |
 
-The [API reference](docs/API.md) documents these and other edge cases.
+Images use OpenCV's **BGR** channel order, and methods modify the image **in place**. Call `clone()` to keep the original.
 
 ## Tech stack
 
@@ -194,7 +204,7 @@ Python 3.10+, built on OpenCV and NumPy. Requests for network loading, Typer for
 
 ## Status
 
-Stable, v1.0.0. Packaged library and CLI, CI across Python 3.10 to 3.12, full docs and changelog, 137 passing tests.
+Stable, v1.0.1. Packaged library and CLI, CI across Python 3.10 to 3.12.
 
 ---
 

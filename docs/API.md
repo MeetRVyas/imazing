@@ -1,827 +1,1099 @@
 # imazing API reference
 
-Version 1.0.0 · Python 3.10+ · [Repository](https://github.com/MeetRVyas/imazing)
+Version 1.0.1 · Python 3.10+ · [Repository](https://github.com/MeetRVyas/imazing)
+
+This page covers the core `Imazing` class. Each larger topic has its own guide.
+
+| Guide | Covers |
+|---|---|
+| [Annotations](guides/annotations.md) | `BoundingBox`, `Polygon`, `Keypoints`, `Mask`, `Label`, `AnnotationSet`, `AnnotatedImage` |
+| [Pipelines](guides/pipelines.md) | `Compose`, `Transform`, `OneOf`, `Uniform`, `RandInt`, `Choice` |
+| [Datasets](guides/datasets.md) | `Dataset`, statistics, COCO/YOLO/VOC/mask/class-folder formats |
+| [Video](guides/video.md) | `VideoStream` |
+| [Command line](guides/cli.md) | The `imazing` command |
+
+See also [Known issues](known-issues.md) for the current release.
 
 ## Contents
 
 - [Installation](#installation)
-- [Core concepts](#core-concepts)
-- [Imazing](#imazing)
-  - [Loading images](#loading-images)
-  - [Output and copying](#output-and-copying)
-  - [Attributes and properties](#attributes-and-properties)
-  - [Geometry](#geometry)
-  - [Color and tone](#color-and-tone)
-  - [Filters and segmentation](#filters-and-segmentation)
-  - [Detection and recognition](#detection-and-recognition)
-  - [Drawing](#drawing)
-  - [Analysis](#analysis)
-- [VideoStream](#videostream)
-- [Annotations](#annotations)
-- [AnnotatedImage](#annotatedimage)
-- [Pipelines](#pipelines)
-- [Dataset](#dataset)
+- [Conventions](#conventions)
+- [Loading](#loading)
+- [Output and copying](#output-and-copying)
+- [Properties](#properties)
+- [Geometry](#geometry)
+- [Color and tone](#color-and-tone)
+- [Filters and segmentation](#filters-and-segmentation)
+- [Detection and recognition](#detection-and-recognition)
+- [Drawing](#drawing)
+- [Analysis](#analysis)
 - [Exceptions and logging](#exceptions-and-logging)
-- [Command-line interface](#command-line-interface)
-
----
+- [Limitations](#limitations)
 
 ## Installation
 
 ```bash
 pip install imazing            # core library and CLI
-pip install "imazing[full]"    # core plus every optional feature
+pip install "imazing[full]"    # every optional feature
 ```
 
-| Extra | Adds | Enables | System requirement |
-|---|---|---|---|
-| `ocr` | `pytesseract` | `ocr_text()` | The [Tesseract](https://github.com/tesseract-ocr/tesseract) binary |
-| `qr` | `pyzbar` | `decode_qr_barcode()` | The ZBar shared library (`libzbar0` on Debian/Ubuntu) |
-| `desktop` | `pyautogui` | `Imazing.capture_screen()` | A desktop session |
-| `full` | All of the above | | |
+| Extra | Enables | Also needs |
+|---|---|---|
+| `ocr` | `ocr_text()` | The [Tesseract](https://github.com/tesseract-ocr/tesseract) program |
+| `qr` | `decode_qr_barcode()` | The ZBar library (`libzbar0` on Debian/Ubuntu) |
+| `desktop` | `Imazing.capture_screen()` | A desktop session |
+| `full` | All of the above | |
 
-imazing depends on `opencv-contrib-python` (below 5.0). Avoid installing a second OpenCV package (such as `opencv-python`) in the same environment, because they all provide the same `cv2` module. On a minimal Linux server or container, `import cv2` may also need system libraries such as `libgl1` and `libglib2.0-0`.
+imazing depends on `opencv-contrib-python` below 5.0. Don't install a second OpenCV package alongside it, since they provide the same `cv2` module. Minimal Linux systems may also need `libgl1` and `libglib2.0-0`.
 
----
+## Conventions
 
-## Core concepts
+- Color images are NumPy arrays in **BGR** order, so `(0, 0, 255)` is red.
+- Coordinates are integer pixels from the top left. Rectangles are `(x, y, width, height)`.
+- Methods that return `Imazing` **modify the object in place** and can be chained. Call `clone()` first to keep the original.
+- `color_space` records the current format. It is set on load and changed by `convert_color()`.
+- Every method that works on pixels raises `NoImageLoadedError` when no image is loaded. This is not repeated below.
 
-**Images are NumPy arrays in OpenCV's BGR order.** A loaded color image is `(height, width, 3)` in blue, green, red order. Color tuples passed to drawing and padding methods follow the image's channel order, so `(0, 0, 255)` is red.
-
-**Methods modify the object in place.** Transform, filter and drawing methods return the same object, so calls can be chained. Use `clone()` to keep the original.
+Examples on this page assume this setup, with any image saved as `photo.jpg`:
 
 ```python
 from imazing import Imazing
 
-original = Imazing("photo.jpg")
-small_gray = original.clone().resize(width=400).convert_color("gray")
+img = Imazing("photo.jpg")
 ```
 
-Methods that return information (`get_stats()`, `detect_faces()`, `ocr_text()` and so on) and output methods (`save()`, `to_base64()`) do **not** return the image, so they end a chain.
+## Loading
 
-**`color_space` tracks the current format.** It is inferred from the channel count on load (`GRAY`, `BGR` or `BGRA`) and updated by `convert_color()`.
+### `Imazing(source=None)`
 
-**Coordinates** are absolute pixels with the origin at the top left. Rectangles are `(x, y, width, height)`.
+Create an image object.
 
-**"Known issue" boxes** in this document describe behavior that is likely to surprise you, along with a workaround.
+**Parameters**
 
----
+- `source` (`str, bytes, ndarray or None`, default `None`): A file path, an `http(s)` URL (10 second timeout), a `data:image/...` URI, encoded image bytes, or a pixel array (copied). `None` creates an empty object.
 
-## Imazing
+**Returns**
+
+`Imazing`. Alpha channels and 16-bit depth are kept when decoding.
+
+**Raises**
+
+`ImageLoadError` if the source can't be fetched or decoded.
+
+**Example**
 
 ```python
-from imazing import Imazing
+from_file = Imazing("photo.jpg")
+from_array = Imazing(from_file.to_numpy())
+with open("photo.jpg", "rb") as f:
+    from_bytes = Imazing(f.read())
 ```
 
-The main class: one image plus every operation that can be applied to it.
+### `load(source)`
 
-### Loading images
+Replace the current image with a new one.
 
-#### `Imazing(source=None)`
+**Parameters**
 
-| `source` | Behavior |
-|---|---|
-| `str`: file path | Reads the file. Non-ASCII paths are supported. |
-| `str`: `http://` or `https://` URL | Downloads with a 10 second timeout. |
-| `str`: `data:image/...` URI | Decodes the base64 payload. |
-| `bytes` | Decodes encoded image data (PNG, JPEG and so on). |
-| `numpy.ndarray` | Stores a copy of the array. |
-| `None` | Creates an empty object. Call `load()` before using it. |
+- `source` (`str, bytes or ndarray`, required): Any source the constructor accepts, except `None`.
 
-Returns an `Imazing` instance. Raises [`ImageLoadError`](#exceptions-and-logging) if the source cannot be loaded.
+**Returns**
 
-Encoded images are decoded unchanged, so alpha channels and 16-bit depth are preserved. **EXIF orientation is not applied**, so some phone photos may appear rotated.
+`Imazing`: this object, modified in place.
 
-> **Known issue:** `pathlib.Path` objects, `bytearray` and `memoryview` are not accepted. Convert first: `Imazing(str(path))`.
+**Raises**
 
-> **Known issue:** URLs served with `Content-Encoding: gzip` fail to load. Download the bytes yourself and pass them in: `Imazing(requests.get(url, timeout=10).content)`.
+`ImageLoadError` if downloading or decoding fails.
 
-> **Security:** a string source can read a local file or make a network request, and downloads have no size limit. Do not pass untrusted strings directly to `Imazing()`.
+**Example**
 
-#### `load(source)`
+```python
+img.load("photo.jpg")
+```
 
-Loads a new image into an existing object. Accepts the same sources as the constructor (except `None`) and returns `self`.
+### `Imazing.capture_screen(region=None)`
 
-> **Known issue:** if the object already holds an image and `source` is an unsupported type, or a string that is not an existing file, URL or data URI (for example a mistyped path), no error is raised and the previous image is kept.
+Class method. Take a screenshot. Needs the `desktop` extra.
 
-> **Known issue:** `load()` does not refresh `metadata`. After `Imazing().load(path)`, `metadata` is `None`, and `clone()` and `inspect()` raise `AttributeError`. Prefer `Imazing(path)`.
+**Parameters**
 
-#### `Imazing.capture_screen(region=None)`
+- `region` (`tuple or None`, default `None`): `(x, y, width, height)` to capture. `None` captures the full screen.
 
-Class method. Captures the full screen, or the `(x, y, w, h)` region. Requires the `desktop` extra and raises `ImportError` without it.
+**Returns**
 
-#### `Imazing.from_clipboard()`
+A new `Imazing` in BGR.
 
-Class method. Returns the clipboard image, or `None` if the clipboard holds no image. On Linux, Pillow needs `xclip` or `wl-clipboard` installed.
+**Raises**
 
-#### `Imazing.capture_webcam(camera_index=0)`
+`ImportError` if `pyautogui` is unavailable.
 
-Class method. Grabs one frame from a camera. Returns `None` if the camera cannot be opened or read.
+**Example**
 
-### Output and copying
+```python
+shot = Imazing.capture_screen(region=(0, 0, 400, 300))
+shot.save("shot.png")
+```
 
-#### `save(path, quality=95)`
+### `Imazing.from_clipboard()`
 
-Writes the image to `path`. The file extension selects the format. Returns `None`.
+Class method. Read an image from the clipboard. On Linux, install `xclip` or `wl-clipboard`.
 
-- `quality` (0 to 100) applies to JPEG and WebP. PNG always uses maximum compression.
-- Parent directories are not created (`FileNotFoundError`).
-- A missing or unsupported extension raises `cv2.error`.
+**Parameters**
 
-Channel values are written as they are. **Convert back to BGR before saving** an image that is in `RGB`, `HSV`, `LAB` or `YUV`, or the colors will be wrong.
+None.
 
-#### `to_base64(format=".jpg")`
+**Returns**
 
-Returns a data URI string. `format` must include the leading dot.
+A new `Imazing`, or `None` if the clipboard holds no image.
 
-The MIME type is taken from the extension, so the default produces `data:image/jpg`. Pass `".jpeg"` to get the standard `data:image/jpeg`.
+**Raises**
 
-#### `to_numpy()`
+`ImportError` if Pillow is unavailable.
 
-Returns a copy of the pixel array.
+**Example**
 
-#### `clone()`
+```python
+pasted = Imazing.from_clipboard()
+if pasted is not None:
+    pasted.save("pasted.png")
+```
 
-Returns an independent copy of the object.
+### `Imazing.capture_webcam(camera_index=0)`
 
-#### `show(window_name="Imazing Preview", wait=True)`
+Class method. Grab one frame from a camera.
 
-Opens a GUI preview window. With `wait=True`, blocks until a key is pressed, then closes all OpenCV windows. With `wait=False`, you must run `cv2.waitKey()` yourself for the window to draw. Not usable on headless machines.
+**Parameters**
 
-### Attributes and properties
+- `camera_index` (`int`, default `0`): OpenCV camera index.
+
+**Returns**
+
+A new `Imazing`, or `None` if the camera can't be opened or read.
+
+**Raises**
+
+Nothing specific to this method.
+
+**Example**
+
+```python
+frame = Imazing.capture_webcam()
+if frame is not None:
+    frame.save("frame.jpg")
+```
+
+## Output and copying
+
+### `save(path, quality=95)`
+
+Write a BGR, BGRA or grayscale image to a file. For other color spaces, call `convert_color("bgr")` first.
+
+**Parameters**
+
+- `path` (`str or Path`, required): Destination. The extension selects the format. Parent folders must exist.
+- `quality` (`int`, default `95`): 0 to 100, for JPEG and WebP. PNG always uses maximum compression.
+
+**Returns**
+
+`None`. Put `save()` last in a chain.
+
+**Raises**
+
+`FileNotFoundError` for a missing folder. `cv2.error` for a missing or unsupported extension.
+
+**Example**
+
+```python
+img.save("copy.png")
+```
+
+### `to_base64(format='.jpg')`
+
+Encode the image as a data URI.
+
+**Parameters**
+
+- `format` (`str`, default `'.jpg'`): File extension, including the dot.
+
+**Returns**
+
+`str`, such as `data:image/png;base64,...`.
+
+**Raises**
+
+`cv2.error` for an unsupported format.
+
+**Example**
+
+```python
+uri = img.to_base64(".png")
+```
+
+### `to_numpy()`
+
+Get the pixels as an array.
+
+**Parameters**
+
+None.
+
+**Returns**
+
+`numpy.ndarray`, an independent copy.
+
+**Raises**
+
+Nothing specific to this method.
+
+**Example**
+
+```python
+pixels = img.to_numpy()
+```
+
+### `clone()`
+
+Copy the image object.
+
+**Parameters**
+
+None.
+
+**Returns**
+
+A new, independent `Imazing`.
+
+**Raises**
+
+Nothing specific to this method.
+
+**Example**
+
+```python
+thumb = img.clone().resize(width=100)   # img is unchanged
+```
+
+### `show(window_name='Imazing Preview', wait=True)`
+
+Open a preview window. Needs a graphical desktop.
+
+**Parameters**
+
+- `window_name` (`str`, default `'Imazing Preview'`): Window title.
+- `wait` (`bool`, default `True`): Block until a key is pressed, then close all OpenCV windows. With `False`, call `cv2.waitKey()` yourself.
+
+**Returns**
+
+`None`.
+
+**Raises**
+
+Nothing catchable. On Linux without a display, the whole Python process can abort, so don't call this on servers.
+
+**Example**
+
+```python
+img.show("Preview")
+```
+
+## Properties
 
 | Name | Type | Description |
 |---|---|---|
-| `image` | `ndarray` or `None` | The pixel data. |
-| `color_space` | `str` or `None` | `GRAY`, `BGR`, `RGB`, `HSV`, `LAB`, `BGRA` or `YUV`. |
-| `source` | `str` | The path, URL or data URI, or `"bytes"` / `"np.ndarray"`. |
-| `shape` | `tuple` | `(height, width)` or `(height, width, channels)`. |
-| `ndim` | `int` | Number of array dimensions. |
-| `channels` | `int` | 1, 3 or 4 for typical images. |
-| `has_alpha` | `bool` | `True` for 4-channel images. |
-| `metadata` | `dict` | `width`, `height`, `channels`, `color_space`, `dtype`, `has_alpha`. |
+| `shape` | `tuple` | `(height, width)` or `(height, width, channels)` |
+| `ndim` | `int` | Array dimensions |
+| `channels` | `int` | Usually 1, 3 or 4 |
+| `has_alpha` | `bool` | `True` for 4-channel images |
+| `metadata` | `dict` | `width`, `height`, `channels`, `color_space`, `dtype`, `has_alpha`. For values that reflect later changes, use the properties above. |
 
-The properties raise `NoImageLoadedError` on an empty object. Other attribute lookups are forwarded to the array, so `img.dtype`, `img.size` and `img.mean()` work.
+Public attributes are `image` (the array), `color_space` and `source`. Other attribute lookups are forwarded to the array, so `img.dtype` and `img.mean()` work.
 
-> **Known issue:** `metadata` is computed once, at construction. It is not updated by `resize()`, `crop()`, `convert_color()` or other changes. Use `shape`, `channels` and `color_space` for current values.
+```python
+print(img.shape, img.channels, img.color_space, img.dtype)
+```
 
-### Geometry
+## Geometry
 
-#### `resize(width=None, height=None, inter=None)`
+### `resize(width=None, height=None, inter=None)`
 
-Resizes the image. Give one dimension to keep the aspect ratio, or both to set the size exactly. With neither, nothing changes.
+Change the image size. Give one dimension to keep the aspect ratio.
 
-`inter` is an OpenCV interpolation flag. By default, `cv2.INTER_AREA` is used when the pixel count shrinks and `cv2.INTER_LINEAR` when it grows.
+**Parameters**
 
-#### `crop(x, y, w, h)`
+- `width` (`int or None`, default `None`): Target width.
+- `height` (`int or None`, default `None`): Target height. With neither, nothing changes.
+- `inter` (`int or None`, default `None`): OpenCV interpolation flag. `None` picks `INTER_AREA` to shrink and `INTER_LINEAR` to enlarge.
 
-Keeps the given region. Regions extending past the right or bottom edge are trimmed. There is no bounds checking: negative `x` or `y` can produce an empty image.
+**Returns**
 
-#### `rotate(angle, scale=1.0)`
+`Imazing`: this object, modified in place.
 
-Rotates about the center by `angle` degrees, **counter-clockwise**. The canvas size stays the same, so corners may be cut off. Exposed areas are filled with zeros (black, or transparent on BGRA).
+**Raises**
 
-#### `flip(horizontal=True, vertical=False)`
+`cv2.error` if a dimension works out to zero or less.
 
-| To get | Call |
-|---|---|
-| Horizontal (mirror) | `flip()` |
-| Vertical | `flip(horizontal=False, vertical=True)` |
-| Both | `flip(vertical=True)` |
+**Example**
 
-> **Known issue:** because `horizontal` defaults to `True`, `flip(vertical=True)` flips **both** axes. `flip(horizontal=False, vertical=False)` flips vertically when you might expect no change.
+```python
+img.resize(width=640)
+```
 
-#### `pad(top, bottom, left, right, color=(0, 0, 0))`
+### `crop(x, y, w, h)`
 
-Adds a solid border of the given widths. On a BGRA image the default color is transparent; pass `(0, 0, 0, 255)` for opaque black.
+Keep a rectangular region. Regions past the right or bottom edge are trimmed. Keep `x` and `y` non-negative.
 
-#### `warp_perspective(src_points, dst_points, size)`
+**Parameters**
 
-Applies a four-point perspective transform. `src_points` and `dst_points` are `float32` arrays of shape `(4, 2)`; `size` is the output `(width, height)`.
+- `x` (`int`, required): Left edge in pixels.
+- `y` (`int`, required): Top edge in pixels.
+- `w` (`int`, required): Width.
+- `h` (`int`, required): Height.
+
+**Returns**
+
+`Imazing`: this object, modified in place.
+
+**Raises**
+
+Nothing specific to this method.
+
+**Example**
+
+```python
+img.crop(10, 10, 100, 80)
+```
+
+### `rotate(angle, scale=1.0)`
+
+Rotate about the center. The canvas size is unchanged, so corners can be cut off, and exposed areas are filled with zeros.
+
+**Parameters**
+
+- `angle` (`float`, required): Degrees, counter-clockwise.
+- `scale` (`float`, default `1.0`): Zoom applied during rotation.
+
+**Returns**
+
+`Imazing`: this object, modified in place.
+
+**Raises**
+
+Nothing specific to this method.
+
+**Example**
+
+```python
+img.rotate(15)
+```
+
+### `flip(horizontal=True, vertical=False)`
+
+Mirror the image. `horizontal` is on by default, so pass `horizontal=False` for a vertical-only flip.
+
+**Parameters**
+
+- `horizontal` (`bool`, default `True`): Mirror left to right.
+- `vertical` (`bool`, default `False`): Mirror top to bottom.
+
+**Returns**
+
+`Imazing`: this object, modified in place.
+
+**Raises**
+
+Nothing specific to this method.
+
+**Example**
+
+```python
+img.flip()                                    # left-right
+img.flip(horizontal=False, vertical=True)     # top-bottom
+```
+
+### `pad(top, bottom, left, right, color=(0, 0, 0))`
+
+Add a solid border.
+
+**Parameters**
+
+- `top` (`int`, required): Pixels above.
+- `bottom` (`int`, required): Pixels below.
+- `left` (`int`, required): Pixels to the left.
+- `right` (`int`, required): Pixels to the right.
+- `color` (`tuple`, default `(0, 0, 0)`): Border color in the image's channel order. For BGRA, give four values, or the border is transparent.
+
+**Returns**
+
+`Imazing`: this object, modified in place.
+
+**Raises**
+
+Nothing specific to this method.
+
+**Example**
+
+```python
+img.pad(10, 10, 10, 10, color=(255, 255, 255))
+```
+
+### `warp_perspective(src_points, dst_points, size)`
+
+Apply a four-point perspective transform, for example to straighten a photographed page.
+
+**Parameters**
+
+- `src_points` (`ndarray (4, 2), float32`, required): Corners in the current image.
+- `dst_points` (`ndarray (4, 2), float32`, required): Where those corners should go.
+- `size` (`tuple`, required): Output `(width, height)`.
+
+**Returns**
+
+`Imazing`: this object, modified in place.
+
+**Raises**
+
+`cv2.error` for malformed points.
+
+**Example**
 
 ```python
 import numpy as np
 
 src = np.float32([[10, 10], [300, 20], [310, 200], [5, 190]])
 dst = np.float32([[0, 0], [300, 0], [300, 200], [0, 200]])
-Imazing("document.jpg").warp_perspective(src, dst, (300, 200)).save("flat.jpg")
+img.warp_perspective(src, dst, (300, 200))
 ```
 
-#### `augment_random()`
+### `augment_random()`
 
-Applies one randomly chosen augmentation: a random flip, a rotation of up to ±15°, a brightness shift between -30 and +30, or Gaussian noise. For reproducible results, call both `random.seed()` and `numpy.random.seed()`.
+Apply one random change: a flip, a rotation of up to ±15°, a brightness shift or Gaussian noise. It is for plain images; for annotated data use [Pipelines](guides/pipelines.md). Seed both `random` and `numpy.random` to repeat a result.
 
-It inherits the behaviors of `flip()`, `adjust_brightness_contrast()` and `add_noise()` described in this document. For controlled augmentation, use [Pipelines](#pipelines).
+**Parameters**
 
-### Color and tone
+None.
 
-#### `convert_color(mode="GRAY")`
+**Returns**
 
-Converts from the current color space to `mode`: `GRAY`, `BGR`, `RGB`, `HSV`, `LAB`, `BGRA` or `YUV` (case-insensitive). Raises `ValueError` for other values.
+`Imazing`: this object, modified in place.
 
-Conversions go through BGR, so converting from BGRA to any other space discards alpha, and converting to BGRA adds an opaque alpha channel. HSV values use OpenCV's ranges (hue 0 to 179 for 8-bit images).
+**Raises**
 
-#### `adjust_brightness_contrast(alpha=1.0, beta=0)`
+Nothing specific to this method.
 
-Computes `|alpha * pixel + beta|`, capped at 255. `alpha` controls contrast and `beta` brightness. The result is always 8-bit.
-
-> **Known issue:** the absolute value means darkening can brighten dark pixels: with `beta=-100`, a value of 10 becomes 90, not 0. The alpha channel of BGRA images is also modified. For true clipping, use `numpy.clip(img.image.astype(float) * alpha + beta, 0, 255).astype("uint8")`.
-
-#### `invert()`
-
-Inverts every channel.
-
-> **Known issue:** on BGRA images this includes alpha, so an opaque image becomes fully transparent.
-
-#### `histogram_equalization()`
-
-Improves contrast by equalizing luminance (or the single channel of a grayscale image). Alpha is preserved. Requires 8-bit input.
-
-### Filters and segmentation
-
-#### `blur(method="gaussian", ksize=5)`
-
-| `method` | Notes |
-|---|---|
-| `gaussian` | Gaussian kernel of size `ksize`. |
-| `median` | Good for salt-and-pepper noise. Sizes above 5 need 8-bit input. |
-| `box` | Simple average. |
-| `bilateral` | Edge-preserving. **Ignores `ksize`** (diameter 9, sigmas 75). |
-
-An even `ksize` is increased by 1. Raises `ValueError` for an unknown method.
-
-#### `sharpen()`
-
-Applies a fixed 3×3 sharpening kernel.
-
-#### `detect_edges(method="canny", t1=100, t2=200)`
-
-Replaces the image with a single-channel edge map. `method` is `canny` or `sobel`; `t1` and `t2` are Canny's thresholds and are ignored by Sobel. Raises `ValueError` for an unknown method.
-
-> **Known issue:** `color_space` is not updated to `GRAY`. See the fix under `segment_threshold()`.
-
-> **Known issue:** Sobel magnitudes above 255 wrap around instead of saturating, so strong edges can appear dark.
-
-#### `morphological(op="erode", ksize=3, iterations=1)`
-
-Applies `erode`, `dilate`, `open` or `close` with a square `ksize` × `ksize` kernel. Raises `ValueError` for an unknown operation.
-
-#### `denoise(strength=10)`
-
-Non-local means denoising for 8-bit images. Alpha is preserved. Can be slow on large images.
-
-#### `segment_threshold(type="otsu", val=127)`
-
-Replaces the image with a black-and-white mask.
-
-| `type` | Threshold |
-|---|---|
-| `otsu` | Chosen automatically. |
-| `adaptive` | Local Gaussian-weighted (block size 11, constant 2). |
-| `default` | Fixed at `val`. |
-
-`val` is used only by `default`. Raises `ValueError` for an unknown type.
-
-> **Known issue:** `color_space` stays at its old value after `segment_threshold()` and `detect_edges()`. On a color source, a following `detect_contours()`, `compute_hash()`, `ocr_text()` or `convert_color()` then raises `cv2.error`. Set it yourself:
->
-> ```python
-> img = Imazing("photo.jpg").segment_threshold()
-> img.color_space = "GRAY"
-> contours = img.detect_contours()
-> ```
-
-#### `remove_background_grabcut(rect)`
-
-Runs GrabCut (5 iterations) with `rect = (x, y, w, h)` around the foreground object. Background pixels become black, not transparent. Requires an 8-bit, 3-channel image.
-
-#### `add_noise(noise_type="gaussian")`
-
-| `noise_type` | Effect |
-|---|---|
-| `gaussian` | Zero-mean noise with a fixed standard deviation of about 81 intensity levels. This is **very strong**. |
-| `salt_pepper` | About 2% of pixels set to black and 2% to white. |
-
-Uses NumPy's global random state. Raises `ValueError` for an unknown type.
-
-### Detection and recognition
-
-These methods return results and leave the image unchanged.
-
-#### `detect_contours(min_area=100)`
-
-Thresholds at a fixed value of 127 and returns the outer contours with an area greater than `min_area`, as a list of OpenCV contour arrays. It works best with bright objects on a dark background.
-
-#### `match_template(template_img, threshold=0.8)`
-
-Finds `template_img` (a **NumPy array** in the same color space) using normalized correlation. Returns a list of `(x, y)` top-left corners with a score of at least `threshold`.
-
-One visual match usually produces several neighboring points, because no non-maximum suppression is applied. Pass `other.to_numpy()`, not an `Imazing` object.
-
-#### `detect_faces(cascade_path=None)`
-
-Haar cascade detection, using OpenCV's frontal-face model by default. Returns an array of `(x, y, w, h)` rows, or an empty tuple when nothing is found. An invalid `cascade_path` raises `cv2.error`.
+**Example**
 
 ```python
-img = Imazing("group.jpg")
+import random
+import numpy as np
+
+random.seed(0)
+np.random.seed(0)
+img.augment_random()
+```
+
+## Color and tone
+
+### `convert_color(mode='GRAY')`
+
+Convert from the current color space to another. Converting from BGRA drops alpha; converting to BGRA adds an opaque one.
+
+**Parameters**
+
+- `mode` (`str`, default `'GRAY'`): `GRAY`, `BGR`, `RGB`, `HSV`, `LAB`, `BGRA` or `YUV`, in any case.
+
+**Returns**
+
+`Imazing`: this object, modified in place. `color_space` is updated.
+
+**Raises**
+
+`ValueError` for an unknown mode.
+
+**Example**
+
+```python
+img.convert_color("gray")
+```
+
+### `adjust_brightness_contrast(alpha=1.0, beta=0)`
+
+Compute `alpha * pixel + beta` for 8-bit images, capped at 255.
+
+**Parameters**
+
+- `alpha` (`float`, default `1.0`): Contrast gain, typically 1.0 to 3.0.
+- `beta` (`float`, default `0`): Brightness offset, typically 0 to 100.
+
+**Returns**
+
+`Imazing`: this object, modified in place. The result is 8-bit.
+
+**Raises**
+
+Nothing specific to this method.
+
+**Example**
+
+```python
+img.adjust_brightness_contrast(alpha=1.2, beta=15)
+```
+
+### `invert()`
+
+Invert the pixel values, producing a negative.
+
+**Parameters**
+
+None.
+
+**Returns**
+
+`Imazing`: this object, modified in place.
+
+**Raises**
+
+Nothing specific to this method.
+
+**Example**
+
+```python
+img.invert()
+```
+
+### `histogram_equalization()`
+
+Improve contrast by equalizing brightness. Color is preserved, and so is alpha.
+
+**Parameters**
+
+None.
+
+**Returns**
+
+`Imazing`: this object, modified in place.
+
+**Raises**
+
+`cv2.error` for images that aren't 8-bit.
+
+**Example**
+
+```python
+img.histogram_equalization()
+```
+
+## Filters and segmentation
+
+### `blur(method='gaussian', ksize=5)`
+
+Smooth the image.
+
+**Parameters**
+
+- `method` (`str`, default `'gaussian'`): `gaussian`, `median`, `box`, or `bilateral` (keeps edges; ignores `ksize`).
+- `ksize` (`int`, default `5`): Kernel size. Even values are raised by one. Median above 5 needs 8-bit.
+
+**Returns**
+
+`Imazing`: this object, modified in place.
+
+**Raises**
+
+`ValueError` for an unknown method.
+
+**Example**
+
+```python
+img.blur(method="median", ksize=5)
+```
+
+### `sharpen()`
+
+Apply a 3×3 sharpening filter.
+
+**Parameters**
+
+None.
+
+**Returns**
+
+`Imazing`: this object, modified in place.
+
+**Raises**
+
+Nothing specific to this method.
+
+**Example**
+
+```python
+img.sharpen()
+```
+
+### `detect_edges(method='canny', t1=100, t2=200)`
+
+Replace the image with a single-channel edge map.
+
+**Parameters**
+
+- `method` (`str`, default `'canny'`): `canny` or `sobel`.
+- `t1` (`int`, default `100`): Canny's lower threshold.
+- `t2` (`int`, default `200`): Canny's upper threshold.
+
+**Returns**
+
+`Imazing`: this object, modified in place.
+
+**Raises**
+
+`ValueError` for an unknown method.
+
+**Example**
+
+```python
+img.detect_edges(t1=50, t2=150)
+```
+
+### `morphological(op='erode', ksize=3, iterations=1)`
+
+Erode, dilate, open or close with a square kernel.
+
+**Parameters**
+
+- `op` (`str`, default `'erode'`): `erode`, `dilate`, `open` or `close`.
+- `ksize` (`int`, default `3`): Kernel side length.
+- `iterations` (`int`, default `1`): Times to apply.
+
+**Returns**
+
+`Imazing`: this object, modified in place.
+
+**Raises**
+
+`ValueError` for an unknown operation.
+
+**Example**
+
+```python
+img.morphological(op="close", ksize=5)
+```
+
+### `denoise(strength=10)`
+
+Remove noise with non-local means. Slow on large images. Alpha is preserved.
+
+**Parameters**
+
+- `strength` (`int`, default `10`): Filter strength. Higher removes more detail.
+
+**Returns**
+
+`Imazing`: this object, modified in place.
+
+**Raises**
+
+`cv2.error` for images that aren't 8-bit.
+
+**Example**
+
+```python
+img.denoise(strength=7)
+```
+
+### `segment_threshold(type='otsu', val=127)`
+
+Replace the image with a single-channel black-and-white mask.
+
+**Parameters**
+
+- `type` (`str`, default `'otsu'`): `otsu` (automatic), `adaptive` (local, block 11, constant 2) or `default` (fixed).
+- `val` (`int`, default `127`): Threshold, used only by `default`.
+
+**Returns**
+
+`Imazing`: this object, modified in place.
+
+**Raises**
+
+`ValueError` for an unknown type.
+
+**Example**
+
+```python
+img.segment_threshold(type="default", val=100)
+```
+
+### `remove_background_grabcut(rect)`
+
+Black out the background with GrabCut. Needs an 8-bit, 3-channel image.
+
+**Parameters**
+
+- `rect` (`tuple`, required): `(x, y, width, height)` around the foreground object.
+
+**Returns**
+
+`Imazing`: this object, modified in place.
+
+**Raises**
+
+`cv2.error` for other image types.
+
+**Example**
+
+```python
+img.remove_background_grabcut((20, 20, 200, 160))
+```
+
+### `add_noise(noise_type='gaussian')`
+
+Add random noise, using NumPy's global random state.
+
+**Parameters**
+
+- `noise_type` (`str`, default `'gaussian'`): `gaussian` (standard deviation about 81 levels, which is very strong) or `salt_pepper` (about 2% black and 2% white pixels).
+
+**Returns**
+
+`Imazing`: this object, modified in place.
+
+**Raises**
+
+`ValueError` for an unknown type.
+
+**Example**
+
+```python
+img.add_noise("salt_pepper")
+```
+
+## Detection and recognition
+
+These return results and leave the image unchanged.
+
+### `detect_contours(min_area=100)`
+
+Threshold at 127 and find the outer contours. Works best with bright objects on a dark background.
+
+**Parameters**
+
+- `min_area` (`float`, default `100`): Only contours with a larger area are returned.
+
+**Returns**
+
+`list` of OpenCV contour arrays.
+
+**Raises**
+
+Nothing specific to this method.
+
+**Example**
+
+```python
+contours = img.detect_contours(min_area=200)
+```
+
+### `match_template(template_img, threshold=0.8)`
+
+Find a smaller image inside this one.
+
+**Parameters**
+
+- `template_img` (`ndarray`, required): Template in the same color space, no larger than the image. Pass `other.to_numpy()`, not an `Imazing`.
+- `threshold` (`float`, default `0.8`): Minimum normalized correlation.
+
+**Returns**
+
+`list` of `(x, y)` top-left corners. One visual match usually gives several neighboring points.
+
+**Raises**
+
+Nothing specific to this method.
+
+**Example**
+
+```python
+template = img.clone().crop(50, 40, 60, 60).to_numpy()
+points = img.match_template(template, threshold=0.9)
+```
+
+### `detect_faces(cascade_path=None)`
+
+Find faces with a Haar cascade.
+
+**Parameters**
+
+- `cascade_path` (`str or None`, default `None`): Cascade XML file. `None` uses OpenCV's frontal-face model.
+
+**Returns**
+
+Array of `(x, y, width, height)` rows, or an empty tuple if none are found.
+
+**Raises**
+
+`cv2.error` if the cascade can't be loaded.
+
+**Example**
+
+```python
 for x, y, w, h in img.detect_faces():
     img.draw_rect(x, y, w, h)
-img.save("faces.jpg")
 ```
 
-#### `decode_qr_barcode()`
+### `decode_qr_barcode()`
 
-Requires the `qr` extra and the ZBar library; raises `ImportError` if either is missing. Returns a list of dictionaries:
+Read QR codes and barcodes. Needs the `qr` extra.
 
-| Key | Value |
-|---|---|
-| `type` | Symbology, such as `"QRCODE"`. |
-| `data` | Payload decoded as UTF-8 text. |
-| `rect` | Named tuple `(left, top, width, height)`. |
+**Parameters**
 
-#### `ocr_text(lang="eng")`
+None.
 
-Applies Otsu thresholding, then returns the text found by Tesseract. Requires the `ocr` extra (`ImportError` without it) and the Tesseract binary (`pytesseract.TesseractNotFoundError` without it). `lang` is a Tesseract language code whose data must be installed.
+**Returns**
 
-### Drawing
+`list` of dicts with `type` (such as `"QRCODE"`), `data` (`str`) and `rect` (`left`, `top`, `width`, `height`).
 
-Colors use the image's channel order. A color with too few values is padded with 255, and one with too many is cut short.
+**Raises**
 
-> **Known issue:** on grayscale images only the first value is used, so the default green `(0, 255, 0)` draws **black**. Pass a gray level such as `color=(255,)`.
+`ImportError` if pyzbar or ZBar is unavailable.
 
-#### `draw_rect(x, y, w, h, color=(0, 255, 0), thickness=2)`
-
-Draws a rectangle. `thickness=-1` fills it.
-
-#### `draw_circle(x, y, r, color=(0, 0, 255), thickness=-1)`
-
-Draws a circle of radius `r`, filled by default.
-
-#### `draw_text(text, x, y, size=1.0, color=(255, 255, 255), thickness=1)`
-
-Draws a single line of text. `(x, y)` is the **bottom-left** corner of the text and `size` is a font scale. The Hershey font used by OpenCV cannot render most non-ASCII characters.
-
-#### `overlay_image(overlay_img, x=0, y=0, alpha=0.5)`
-
-Blends an `Imazing` object or array onto the image with its top-left corner at `(x, y)`. Parts outside the image are clipped. The overlay must have the same channel count and data type as the base image. Its alpha channel is not used as a mask. Raises `ValueError` if `alpha` is outside 0.0 to 1.0.
-
-### Analysis
-
-#### `get_stats()`
-
-Returns `width`, `height`, `channels`, `mean`, `std`, `min` and `max`. The last four are NumPy scalars computed over all channels together.
-
-#### `compute_hash(size=8)`
-
-Returns an average hash (aHash) as an integer of `size * size` bits. Compare two hashes by Hamming distance:
+**Example**
 
 ```python
-a = Imazing("a.jpg").compute_hash()
-b = Imazing("b.jpg").compute_hash()
-distance = bin(a ^ b).count("1")   # 0 means the hashes are identical
+for code in img.decode_qr_barcode():
+    print(code["type"], code["data"])
 ```
 
-#### `inspect(out_dir="inspect")`
+### `ocr_text(lang='eng')`
 
-A visual debugging report. Creates `out_dir`, prints a summary, and writes:
+Read text with Tesseract, after automatic thresholding. Needs the `ocr` extra.
 
-| File | Contents |
-|---|---|
-| `report.json` | Source, statistics, color space, hash, OCR text, QR/barcodes, face count. |
-| `gray.png` | Grayscale version. |
-| `edges.png` | Canny edge map. |
-| `annotated.png` | The image resized to 1200 px wide (nothing is drawn on it). |
+**Parameters**
 
-Returns a tuple `(self, report)`. The image itself is not modified. If OCR is unavailable, `report["ocr"]` holds `available: False` and an `error` message.
+- `lang` (`str`, default `'eng'`): Tesseract language code. Its data must be installed.
 
----
+**Returns**
 
-## VideoStream
+`str`.
+
+**Raises**
+
+`ImportError` without `pytesseract`; `pytesseract.TesseractNotFoundError` without the program.
+
+**Example**
 
 ```python
-from imazing import VideoStream
+text = img.ocr_text()
 ```
 
-#### `VideoStream(source=0)`
+## Drawing
 
-Opens a camera index, video file or stream URL. It does not raise if opening fails, so check `stream.cap.isOpened()`.
+Colors follow the image's channel order. Short colors are padded with 255 and long ones are cut, so on grayscale images pass one value, such as `color=(255,)`.
 
-Attributes: `cap` (`cv2.VideoCapture`), `fps`, `width`, `height`, `writer`.
+### `draw_rect(x, y, w, h, color=(0, 255, 0), thickness=2)`
 
-#### `read_frame()`
+Draw a rectangle.
 
-Returns the next frame as an `Imazing`, or `None` when no frame is available.
+**Parameters**
 
-#### `start_recording(filename, fps=None)`
+- `x` (`int`, required): Left edge in pixels.
+- `y` (`int`, required): Top edge in pixels.
+- `w` (`int`, required): Width.
+- `h` (`int`, required): Height.
+- `color` (`tuple`, default `(0, 255, 0)`): Color in the image's channel order.
+- `thickness` (`int`, default `2`): Line width. `-1` fills.
 
-Opens an MP4 (`mp4v`) writer at the source's frame size. `fps` defaults to the source rate, or 20 if unknown.
+**Returns**
 
-#### `write_frame(imazing_obj)`
+`Imazing`: this object, modified in place.
 
-Writes a frame. Does nothing if recording has not started.
+**Raises**
 
-> **Known issue:** frames whose size differs from the source, or that are not 3-channel, are **silently dropped**. Resize back and convert to BGR before writing.
+`cv2.error` for non-integer coordinates.
 
-#### `release()`
-
-Releases the capture and writer. Always call it.
+**Example**
 
 ```python
-from imazing import VideoStream
-
-stream = VideoStream("input.mp4")
-stream.start_recording("output.mp4")
-try:
-    while (frame := stream.read_frame()) is not None:
-        frame.blur(ksize=7)          # size and channels unchanged
-        stream.write_frame(frame)
-finally:
-    stream.release()
+img.draw_rect(20, 20, 100, 60)
 ```
 
----
+### `draw_circle(x, y, r, color=(0, 0, 255), thickness=-1)`
 
-## Annotations
+Draw a circle.
+
+**Parameters**
+
+- `x` (`int`, required): Center x.
+- `y` (`int`, required): Center y.
+- `r` (`int`, required): Radius.
+- `color` (`tuple`, default `(0, 0, 255)`): Color in the image's channel order.
+- `thickness` (`int`, default `-1`): Line width. `-1` fills.
+
+**Returns**
+
+`Imazing`: this object, modified in place.
+
+**Raises**
+
+`cv2.error` for non-integer coordinates.
+
+**Example**
 
 ```python
-from imazing import AnnotationSet, BoundingBox, Polygon, Keypoints, Mask, Label
+img.draw_circle(60, 60, 25, thickness=2)
 ```
 
-All annotation types are dataclasses.
+### `draw_text(text, x, y, size=1.0, color=(255, 255, 255), thickness=1)`
 
-#### `BoundingBox(x, y, width, height, label=None, score=None)`
+Draw one line of text. Most non-ASCII characters can't be rendered.
 
-Axis-aligned box. Negative `width` or `height` raises `ValueError`.
+**Parameters**
 
-| Member | Description |
-|---|---|
-| `x2`, `y2` | Right and bottom edges. |
-| `area` | `width * height`. |
-| `corners()` | `(4, 2)` array: top-left, top-right, bottom-right, bottom-left. |
-| `clip(width, height)` | A new box limited to the frame, or `None` if nothing remains. |
+- `text` (`str`, required): Text to draw.
+- `x` (`int`, required): Left edge of the text.
+- `y` (`int`, required): Baseline (bottom) of the text.
+- `size` (`float`, default `1.0`): Font scale.
+- `color` (`tuple`, default `(255, 255, 255)`): Color in the image's channel order.
+- `thickness` (`int`, default `1`): Stroke width.
 
-#### `Polygon(points, label=None, score=None)`
+**Returns**
 
-`points` is a list of `(x, y)` tuples. `as_array()` returns an `(N, 2)` array. `bounding_box()` returns the enclosing `BoundingBox` with the same label (the score is not copied).
+`Imazing`: this object, modified in place.
 
-#### `Keypoints(points, names=None, label=None)`
+**Raises**
 
-`points` is a list of `(x, y, visible)` tuples, where `0` means not visible and any other value means visible. `as_array()` returns the `(x, y)` pairs as an `(N, 2)` array.
+`cv2.error` for non-integer coordinates.
 
-#### `Mask(data, label=None)`
-
-A 2D array with the same height and width as its image. Raises `ValueError` if `data` is not 2D.
-
-#### `Label(name, score=None)`
-
-An image-level class label with no geometry.
-
-#### `AnnotationSet(boxes=[], polygons=[], keypoints=[], masks=[], labels=[])`
-
-All annotations for one image. Each instance gets its own lists.
-
-| Method | Description |
-|---|---|
-| `add(annotation)` | Appends to the matching list and returns `self`. Raises `TypeError` for unsupported types. |
-| `is_empty()` | `True` if every list is empty. |
-| `copy()` | Deep copy. |
-
----
-
-## AnnotatedImage
+**Example**
 
 ```python
-from imazing import AnnotatedImage
+img.draw_text("Hello", 20, 40, size=1.2)
 ```
 
-#### `AnnotatedImage(image, annotations=None)`
+### `overlay_image(overlay_img, x=0, y=0, alpha=0.5)`
 
-Pairs an image with its annotations and keeps their coordinates in sync. `image` may be an `Imazing` or any source `Imazing` accepts. Raises `ValueError` if a mask's size does not match the image.
+Blend another image on top. Parts outside the base image are clipped.
 
-An `Imazing` or `AnnotationSet` passed in is used directly, not copied.
+**Parameters**
 
-Attributes: `image` (the `Imazing`; pixels are at `image.image`) and `annotations`.
+- `overlay_img` (`Imazing or ndarray`, required): Same channel count and data type as the base.
+- `x` (`int`, default `0`): Left edge.
+- `y` (`int`, default `0`): Top edge.
+- `alpha` (`float`, default `0.5`): Overlay opacity, 0.0 to 1.0.
 
-#### Synchronized methods
+**Returns**
 
-`resize`, `crop`, `flip`, `rotate`, `pad` and `warp_perspective` take the same arguments as on `Imazing` and return the `AnnotatedImage`.
+`Imazing`: this object, modified in place.
 
-| Annotation | After a geometry operation |
-|---|---|
-| Boxes | Transformed to the enclosing axis-aligned box, clipped to the frame, dropped if empty. |
-| Polygons | Transformed, **not** clipped. |
-| Keypoints | Transformed. Points outside the frame get `visible = 0`. |
-| Masks | Warped with nearest-neighbor interpolation. |
-| Labels | Unchanged. |
+**Raises**
 
-Rotated boxes grow, because the result must stay axis-aligned. Keep `crop()` regions inside the image so annotations and pixels use the same frame.
+`ValueError` if `alpha` is out of range. `cv2.error` if channels or types differ.
 
-#### `clone()`
-
-Deep copy of both the image and the annotations.
-
-#### Other methods
-
-All other `Imazing` attributes and methods are available and leave annotations untouched. Chainable ones return the `AnnotatedImage`. `save()` writes pixels only.
-
-> **Known issue:** `augment_random()` may flip or rotate the pixels **without updating annotations**. Do not use it on annotated data. `flip(horizontal=False, vertical=False)` likewise flips the pixels vertically but leaves annotations unchanged.
+**Example**
 
 ```python
-from imazing import AnnotatedImage, AnnotationSet, BoundingBox
-
-sample = AnnotatedImage(
-    "photo.jpg",
-    AnnotationSet(boxes=[BoundingBox(40, 30, 120, 90, label="cat")]),
-)
-sample.resize(width=320).flip()
-print(sample.annotations.boxes[0])
+logo = img.clone().resize(width=80)
+img.overlay_image(logo, x=10, y=10, alpha=0.7)
 ```
 
----
+## Analysis
 
-## Pipelines
+### `get_stats()`
+
+Summarize the pixel values.
+
+**Parameters**
+
+None.
+
+**Returns**
+
+`dict` with `width`, `height`, `channels`, `mean`, `std`, `min`, `max`. The last four are NumPy numbers over all channels.
+
+**Raises**
+
+Nothing specific to this method.
+
+**Example**
 
 ```python
-from imazing import Compose, OneOf, Transform, Uniform, RandInt, Choice
+print(img.get_stats()["mean"])
 ```
 
-Sequence, randomize and reproduce calls to `Imazing` or `AnnotatedImage` methods.
+### `compute_hash(size=8)`
 
-#### `Transform(name, p=1.0, seed=None, **kwargs)`
+Average hash, for finding near-duplicates.
 
-Calls the method `name` with `kwargs`, with probability `p`. Any argument that has a `sample(rng)` method is sampled on each call. Arguments must be passed by keyword.
+**Parameters**
 
-#### `Compose(transforms, seed=None)`
+- `size` (`int`, default `8`): Hash grid side; the hash has `size * size` bits.
 
-Applies the steps in order.
+**Returns**
 
-#### `OneOf(transforms, weights=None, p=1.0, seed=None)`
+`int`.
 
-With probability `p`, applies exactly one step, optionally weighted. Weights are normalized and must match the number of steps.
+**Raises**
 
-A probability outside 0 to 1, or a wrong number of weights, raises `ValueError`.
+Nothing specific to this method.
 
-#### Calling and reseeding
-
-Every step is called as `step(image, rng=None)` and returns the result of the last method applied (or `image` if skipped). `reset_seed(seed=None)` restarts the step's random generator. When steps are nested, the outer step's generator is used and inner seeds are ignored.
-
-#### Samplers
-
-| Sampler | Value |
-|---|---|
-| `Uniform(low, high)` | Float in `[low, high)`. |
-| `RandInt(low, high)` | Integer in `[low, high]`, both ends included. |
-| `Choice(options)` | One item from a non-empty sequence. |
-
-Any object with a `sample(rng)` method, where `rng` is a `numpy.random.Generator`, also works.
-
-#### Example
+**Example**
 
 ```python
-from imazing import (
-    AnnotatedImage, AnnotationSet, BoundingBox,
-    Choice, Compose, OneOf, Transform, Uniform,
-)
-
-augment = Compose(
-    [
-        Transform("flip", p=0.5),
-        Transform("rotate", p=0.7, angle=Uniform(-15, 15)),
-        OneOf(
-            [Transform("blur", ksize=Choice([3, 5])), Transform("sharpen")],
-            p=0.5,
-        ),
-    ],
-    seed=42,
-)
-
-sample = AnnotatedImage(
-    "photo.jpg",
-    AnnotationSet(boxes=[BoundingBox(40, 30, 120, 90, label="cat")]),
-)
-result = augment(sample.clone())   # clone: transforms modify their input
+other = img.clone().adjust_brightness_contrast(beta=5)
+distance = bin(img.compute_hash() ^ other.compute_hash()).count("1")
 ```
 
-**Reproducibility:** `seed` controls which steps run and which values are sampled. It does not control randomness inside `add_noise()` or `augment_random()`; seed NumPy (and `random`) for those.
+### `inspect(out_dir='inspect')`
 
----
+Write a debugging report and print a summary. The image is not modified.
 
-## Dataset
+**Parameters**
+
+- `out_dir` (`str`, default `'inspect'`): Folder for `report.json`, `gray.png`, `edges.png` and `annotated.png` (a copy resized to 1200 px wide).
+
+**Returns**
+
+Tuple `(self, report)`, where `report` is a `dict`. If OCR fails, `report["ocr"]` holds the error.
+
+**Raises**
+
+`OSError` if the folder can't be created.
+
+**Example**
 
 ```python
-from imazing import Dataset
+_, report = img.inspect("report")
+print(report["faces"])
 ```
-
-A lazy sequence of `(source, AnnotationSet)` pairs. Images are decoded when an item is accessed.
-
-### Creating a dataset
-
-#### `Dataset(items=None)`
-
-From a list of `(source, AnnotationSet)` tuples.
-
-#### `Dataset.from_paths(sources, annotations=None)`
-
-From image sources (string paths, arrays or bytes), optionally with one `AnnotationSet` each. Raises `ValueError` if the lengths differ.
-
-#### `Dataset.from_directory(directory, pattern=None, recursive=False, extensions=...)`
-
-From image files in a folder, sorted by path. Default extensions: `.jpg .jpeg .png .bmp .webp .tif .tiff`. If `pattern` (a glob) is given, `extensions` is ignored. A missing directory gives an empty dataset.
-
-#### `Dataset.from_class_folders(root, extensions=...)`
-
-From a `root/<class_name>/<images>` layout. Each item gets `Label(name=<class_name>)`.
-
-### Accessing items
-
-| Expression | Result |
-|---|---|
-| `len(ds)` | Number of items. |
-| `ds[i]` | A freshly loaded `AnnotatedImage`. |
-| `ds[1:10]` | A new `Dataset`. |
-| `for item in ds` | Items in order. A broken image raises when reached. |
-| `ds.sources()` | The list of unloaded sources. |
-
-**Edits to an item are not saved in the dataset.** To export modified images, build a new dataset from the results (this holds them in memory):
-
-```python
-resized = [item.resize(width=640) for item in ds]
-processed = Dataset.from_paths(
-    [item.image.image for item in resized],
-    [item.annotations for item in resized],
-)
-```
-
-### Batching, splitting and filtering
-
-#### `batches(batch_size, shuffle=False, seed=None, drop_last=False)`
-
-Yields lists of `AnnotatedImage`. The last batch may be smaller unless `drop_last=True`. A `batch_size` below 1 raises `ValueError` when iteration starts.
-
-#### `subset(indices)`
-
-New dataset with the given items, in the given order.
-
-#### `split(train=0.8, val=0.1, test=0.1, seed=None)`
-
-Shuffles and returns `(train, val, test)`. The fractions must sum to 1.0. Set `seed` for a repeatable split. Sizes are rounded and `test` gets the remainder, so small datasets may produce an empty part (5 items at the defaults gives 4, 0 and 1).
-
-#### `filter(predicate)`
-
-New dataset of items for which `predicate(annotated_image)` is true. Decodes every item.
-
-### Cleaning and statistics
-
-#### `validate()`
-
-Tries to load every item and returns a `DatasetValidationReport`:
-
-| Member | Description |
-|---|---|
-| `total` | Number of items checked. |
-| `errors` | List of `(index, source, message)`. |
-| `num_errors` | Number of failures. |
-| `is_clean` | `True` if there are none. |
-
-`DatasetValidationReport` can be imported from `imazing`.
-
-#### `drop_invalid()`
-
-New dataset without the items that fail to load.
-
-#### `deduplicate(threshold=0)`
-
-New dataset keeping the first of each group of similar images, based on `compute_hash()`. `0` removes identical hashes; larger values also remove hashes within that Hamming distance (quadratic time). Different images can share a hash, so review the result. Run `drop_invalid()` first.
-
-#### `stats(sample=None, seed=None)`
-
-Returns `DatasetStats` (also importable from `imazing`), optionally over a random `sample` of items.
-
-| Field | Description |
-|---|---|
-| `num_items`, `num_sampled`, `num_corrupt` | Item counts. |
-| `width_min`, `width_max`, `width_mean` | Widths, or `None` if nothing loaded. |
-| `height_min`, `height_max`, `height_mean` | Heights, likewise. |
-| `color_spaces`, `channel_counts`, `label_counts` | `collections.Counter` objects. |
-| `box_count_total` | Number of bounding boxes. |
-| `per_channel_mean`, `per_channel_std` | In channel order (BGR), over images with the most common channel count. |
-
-`label_counts` counts every label on images, boxes, polygons and masks, so an object with both a box and a polygon counts twice.
-
-### Import and export
-
-| Format | Import | Export | Carried on export |
-|---|---|---|---|
-| COCO | `from_coco` | `to_coco` | Boxes, polygons |
-| YOLO | `from_yolo` | `to_yolo` | Boxes |
-| Pascal VOC | `from_voc` | `to_voc` | Boxes |
-| Image/mask folders | `from_image_mask_folders` | `to_image_mask_folders` | First mask per image |
-| Class folders | `from_class_folders` | `to_class_folders` | First image label |
-
-Exports rename images to `000000`, `000001` and so on, and overwrite files with those names. All except the mask format re-encode as JPEG, which is lossy and drops alpha. Annotation scores are not exported.
-
-> **Known issue:** with `copy_images=False`, COCO, YOLO and VOC annotations still refer to the new numbered names, so they no longer match your original files. Keep the default `copy_images=True`.
-
-#### `Dataset.from_coco(images_dir, annotation_file)`
-
-Reads boxes and polygon segmentations. Category names become labels. RLE masks are ignored.
-
-#### `to_coco(output_dir, annotation_file="annotations.json", copy_images=True)`
-
-Writes images and the JSON file into `output_dir`, and returns the JSON path. Unlabeled objects use the category `unlabeled`.
-
-> **Known issue:** importing an object that has both `bbox` and `segmentation` creates a box **and** a polygon, and exporting writes each as a separate annotation. Every COCO round trip therefore duplicates boxes. Clear `item.annotations.polygons` or `.boxes` before re-exporting.
-
-#### `Dataset.from_yolo(images_dir, labels_dir, classes_file)`
-
-Reads YOLO detection labels (`class cx cy w h`, normalized). `classes_file` has one name per line. Every file in `images_dir` is treated as an image, so keep other files out. Images with a label file are decoded during import. Segmentation labels are not supported.
-
-#### `to_yolo(output_dir, class_names, copy_images=True)`
-
-Writes `images/`, `labels/` and `classes.txt`, and returns the output path. Boxes whose label is not in `class_names` are **silently skipped**.
-
-#### `Dataset.from_voc(images_dir, annotations_dir)`
-
-Reads every `.xml` file in `annotations_dir`.
-
-#### `to_voc(output_dir, copy_images=True)`
-
-Writes `JPEGImages/` and `Annotations/`, with coordinates rounded to integers. Returns the output path.
-
-#### `Dataset.from_image_mask_folders(images_dir, masks_dir)`
-
-Pairs files by name without extension. Color masks are converted to grayscale. Palette (indexed) PNG masks therefore **lose their class indices**; convert them to single-channel first. Mask labels are not stored in this format.
-
-#### `to_image_mask_folders(output_dir)`
-
-Writes `images/` and `masks/` as PNG and returns the output path. Only the first mask per image is written.
-
-#### `to_class_folders(output_dir)`
-
-Writes each image into `output_dir/<first label>/` (or `unlabeled/`) and returns the output path. Label names become folder names, so check them if they come from untrusted data.
-
----
 
 ## Exceptions and logging
 
-```
-Exception
-└── ImazingError
-    ├── ImageLoadError        (also a ValueError)
-    └── NoImageLoadedError    (also a RuntimeError)
-```
+| Exception | Base classes | Raised when |
+|---|---|---|
+| `ImazingError` | `Exception` | Base class for the two below. |
+| `ImageLoadError` | `ImazingError`, `ValueError` | A source can't be fetched or decoded. |
+| `NoImageLoadedError` | `ImazingError`, `RuntimeError` | An operation needs an image and none is loaded. |
 
-| Exception | Raised when |
-|---|---|
-| `ImazingError` | Base class for the two below. |
-| `ImageLoadError` | A source cannot be fetched or decoded. |
-| `NoImageLoadedError` | An operation needs an image and none is loaded. |
-
-Not every failure is an `ImazingError`: invalid arguments raise `ValueError`, missing extras raise `ImportError`, and unsupported image types can raise `cv2.error`.
+Invalid arguments raise `ValueError`, missing extras raise `ImportError`, and unsupported image data can raise `cv2.error`.
 
 ```python
-from imazing import Imazing, ImageLoadError
+from imazing import ImageLoadError
 
 try:
-    img = Imazing("missing.jpg")
+    Imazing("missing.jpg")
 except ImageLoadError as exc:
     print(exc)
 ```
 
-imazing logs under the `imazing` logger and is silent by default. Enable output with `logging.basicConfig()`.
+imazing logs under the `imazing` logger and is silent until you configure logging.
 
----
+## Limitations
 
-## Command-line interface
+These are deliberate or inherent. Bugs are listed separately in [Known issues](known-issues.md).
 
-```bash
-imazing [--verbose|-v] COMMAND [ARGS]...
-imazing --version
-imazing COMMAND --help
-```
-
-| Command | Arguments | Options (default) |
-|---|---|---|
-| `info` | `INPUT` | |
-| `resize` | `INPUT OUTPUT` | `--width`, `--height` (at least one) |
-| `convert` | `INPUT OUTPUT` | `--mode` (required) |
-| `rotate` | `INPUT OUTPUT ANGLE` | `--scale` (1.0) |
-| `blur` | `INPUT OUTPUT` | `--method` (gaussian), `--ksize` (5) |
-| `edges` | `INPUT OUTPUT` | `--method` (canny), `--t1` (100), `--t2` (200) |
-| `faces` | `INPUT OUTPUT` | `--cascade` |
-| `ocr` | `INPUT` | `--lang` (eng) |
-| `qr` | `INPUT` | |
-| `inspect` | `INPUT OUTPUT_DIR` | |
-
-```bash
-imazing info photo.jpg
-imazing resize photo.jpg small.jpg --width 800
-imazing convert photo.jpg gray.jpg --mode gray
-imazing rotate photo.jpg turned.jpg 90
-imazing rotate --scale 0.8 photo.jpg turned.jpg -- -90   # negative angle needs --
-imazing edges photo.jpg edges.png
-imazing inspect photo.jpg report/
-```
-
-`INPUT` must be a local file. `convert` writes raw channel values, so `hsv`, `lab` and `rgb` output will look wrong in an image viewer.
-
-**Exit codes:** `0` on success, `2` for usage errors (including a missing input file), and `1` for other failures. Some invalid values, such as an unknown `--method`, print a Python traceback.
+- EXIF orientation is not applied, so some phone photos load rotated.
+- A string source can read a local file or request any URL, and downloads have no size limit. Don't pass untrusted strings to `Imazing()`.
+- Equalization, denoising, thresholding and GrabCut expect 8-bit images.
+- Contour detection uses a fixed threshold of 127.
+- Template matching has no non-maximum suppression.
+- Noise strength isn't configurable.
+- Text drawing uses OpenCV's Hershey fonts.
+- Preview windows, screen capture and webcam capture depend on your hardware and desktop.
