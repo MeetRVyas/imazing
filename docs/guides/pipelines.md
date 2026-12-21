@@ -220,7 +220,29 @@ Nothing specific to this method.
 value = Uniform(0, 1).sample(np.random.default_rng(0))
 ```
 
+## Regional filters
+
+Filters that accept the [region keywords](../API.md#regional-operations) take them as ordinary `Transform` arguments, and samplers work on them too:
+
+```python
+mosaic = Compose([
+    Transform("pixelate", blocks=RandInt(6, 12), region=(40, 30, 120, 90),
+              shape="ellipse", feather=Uniform(0.1, 0.3), expand=0.2),
+], seed=3)
+out = mosaic(img.clone())
+```
+
+A `region` is fixed when you build the step, and it refers to the image's pixels at the moment the step runs. Earlier geometry steps in the same pipeline don't move it. When the regions depend on each image, such as detected faces, use a small function as a step; anything with the signature `f(image, rng)` works:
+
+```python
+def anonymize(image, rng=None):
+    return image.pixelate(8, region=image.detect_faces(), expand=0.2)
+
+out = Compose([Transform("rotate", angle=Uniform(-10, 10)), anonymize], seed=3)(img.clone())
+```
+
 ## Limitations
 
 - The seed controls which steps run and which arguments are sampled. Randomness inside `add_noise()` and `augment_random()` comes from the global NumPy and `random` state.
 - Inside a pipeline, `augment_random()` is meant for plain images only.
+- A fixed `region` is not moved by geometry steps, including on an `AnnotatedImage`.

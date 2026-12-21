@@ -160,26 +160,33 @@ imazing edges photo.jpg edges.png
 
 ## `imazing faces INPUT OUTPUT`
 
-Outline detected faces.
+Outline detected faces. The command only draws rectangles; to blur or pixelate faces, use `detect_faces()` with `region=` in Python (see [Regional operations](../API.md#regional-operations)).
 
 **Parameters**
 
 - `INPUT`: Image to read.
 - `OUTPUT`: Where to save the result.
-- `--cascade`: Custom Haar cascade XML file.
+- `--cascade`: Custom Haar cascade XML file. Default is OpenCV's frontal-face model.
+- `--scale-factor`: Step between image-pyramid scales. Must be greater than 1; the default is 1.1. Smaller finds more faces and takes longer.
+- `--min-neighbors`: How many overlapping detections a face needs to be kept. Must be 0 or more; the default is 4. Raise it (5 to 8) to cut false positives.
+- `--min-size`: Ignore faces smaller than this many pixels. It is a square size, so `--min-size 40` means 40 × 40.
+
+Options you leave out use the library defaults.
 
 **Returns**
 
-Prints the face count and writes `OUTPUT`.
+Prints `Found N face(s).`, draws a rectangle around each one, writes `OUTPUT` and prints `Saved <path>`.
 
 **Raises**
 
-Exit 1 if the image can't be loaded. Other invalid values print a Python error.
+Exit 1 with an `Error: ...` message, without writing `OUTPUT`, for a `--scale-factor` of 1 or less, a negative `--min-neighbors`, a `--min-size` of 0 or less, a `--cascade` file that doesn't exist, or a `--cascade` file that isn't a valid cascade. Exit 1 also if the image can't be loaded. A value that isn't a number is a usage error (exit 2).
 
 **Example**
 
 ```bash
 imazing faces photo.jpg faces.jpg
+imazing faces crowd.jpg faces.jpg --scale-factor 1.05 --min-neighbors 6 --min-size 40
+imazing faces photo.jpg faces.jpg --cascade my_cascade.xml
 ```
 
 ## `imazing ocr INPUT`

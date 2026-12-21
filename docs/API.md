@@ -1,6 +1,6 @@
 # imazing API reference
 
-Version 1.0.1 · Python 3.10+ · [Repository](https://github.com/MeetRVyas/imazing)
+Version 1.2.0 · Python 3.10+ · [Repository](https://github.com/MeetRVyas/imazing)
 
 This page covers the core `Imazing` class. Each larger topic has its own guide.
 
@@ -11,8 +11,9 @@ This page covers the core `Imazing` class. Each larger topic has its own guide.
 | [Datasets](guides/datasets.md) | `Dataset`, statistics, COCO/YOLO/VOC/mask/class-folder formats |
 | [Video](guides/video.md) | `VideoStream` |
 | [Command line](guides/cli.md) | The `imazing` command |
+| [Upgrading from 1.0.1](migration.md) | Behavior changes since 1.0.1 and how to adapt |
 
-See also [Known issues](known-issues.md) for the current release.
+See also [Known issues](known-issues.md) for this release.
 
 ## Contents
 
@@ -22,6 +23,7 @@ See also [Known issues](known-issues.md) for the current release.
 - [Output and copying](#output-and-copying)
 - [Properties](#properties)
 - [Geometry](#geometry)
+- [Regional operations](#regional-operations)
 - [Color and tone](#color-and-tone)
 - [Filters and segmentation](#filters-and-segmentation)
 - [Detection and recognition](#detection-and-recognition)
@@ -51,7 +53,8 @@ imazing depends on `opencv-contrib-python` below 5.0. Don't install a second Ope
 - Color images are NumPy arrays in **BGR** order, so `(0, 0, 255)` is red.
 - Coordinates are integer pixels from the top left. Rectangles are `(x, y, width, height)`.
 - Methods that return `Imazing` **modify the object in place** and can be chained. Call `clone()` first to keep the original.
-- `color_space` records the current format. It is set on load and changed by `convert_color()`.
+- Filters that keep the image size and channel count can be limited to part of the image with `region=`. See [Regional operations](#regional-operations).
+- `color_space` records the current format. It is set on load and updated by `convert_color()`, `detect_edges()` and `segment_threshold()`.
 - Every method that works on pixels raises `NoImageLoadedError` when no image is loaded. This is not repeated below.
 
 Examples on this page assume this setup, with any image saved as `photo.jpg`:
@@ -70,7 +73,7 @@ Create an image object.
 
 **Parameters**
 
-- `source` (`str, bytes, ndarray or None`, default `None`): A file path, an `http(s)` URL (10 second timeout), a `data:image/...` URI, encoded image bytes, or a pixel array (copied). `None` creates an empty object.
+- `source` (`str, Path, bytes, bytearray, memoryview, ndarray or None`, default `None`): A file path (`str` or `pathlib.Path`), an `http(s)` URL (10 second timeout), a `data:image/...` URI, encoded image bytes (`bytes`, `bytearray` or `memoryview`), or a pixel array (copied). `None` creates an empty object.
 
 **Returns**
 
@@ -78,12 +81,15 @@ Create an image object.
 
 **Raises**
 
-`ImageLoadError` if the source can't be fetched or decoded.
+`ImageLoadError` if the source can't be found, fetched or decoded, or has an unsupported type. Two inputs raise other exceptions; see `load()`.
 
 **Example**
 
 ```python
+from pathlib import Path
+
 from_file = Imazing("photo.jpg")
+from_path = Imazing(Path("photo.jpg"))
 from_array = Imazing(from_file.to_numpy())
 with open("photo.jpg", "rb") as f:
     from_bytes = Imazing(f.read())
@@ -91,24 +97,31 @@ with open("photo.jpg", "rb") as f:
 
 ### `load(source)`
 
-Replace the current image with a new one.
+Replace the current image with a new one. A failed load changes nothing: the previous image, `source` and `color_space` stay as they were.
 
 **Parameters**
 
-- `source` (`str, bytes or ndarray`, required): Any source the constructor accepts, except `None`.
+- `source` (`str, Path, bytes, bytearray, memoryview or ndarray`, required): Any source the constructor accepts, except `None`.
 
 **Returns**
 
-`Imazing`: this object, modified in place.
+`Imazing`: this object, modified in place. `color_space` and `metadata` describe the new image.
 
 **Raises**
 
-`ImageLoadError` if downloading or decoding fails.
+`ImageLoadError` if the file doesn't exist, the download fails, the data can't be decoded, or the source has an unsupported type. Two inputs raise other exceptions instead: empty bytes or an empty file raise `cv2.error`, and malformed base64 in a `data:` URI raises `binascii.Error`. In every failure case the object keeps its previous image.
 
 **Example**
 
 ```python
+from imazing import ImageLoadError
+
 img.load("photo.jpg")
+
+try:
+    img.load("missing.jpg")
+except ImageLoadError:
+    pass   # img still holds photo.jpg
 ```
 
 ### `Imazing.capture_screen(region=None)`
@@ -186,11 +199,11 @@ if frame is not None:
 
 ### `save(path, quality=95)`
 
-Write a BGR, BGRA or grayscale image to a file. For other color spaces, call `convert_color("bgr")` first.
+Write a BGR, BGRA or grayscale image to a file. Pixels are written exactly as stored, so an image in RGB, HSV, LAB or YUV is saved with unconverted channel values and looks wrong. For those color spaces, call `convert_color("bgr")` first.
 
 **Parameters**
 
-- `path` (`str or Path`, required): Destination. The extension selects the format. Parent folders must exist.
+- `path` (`str or Path`, required): Destination. The extension selects the format. Missing parent folders are created.
 - `quality` (`int`, default `95`): 0 to 100, for JPEG and WebP. PNG always uses maximum compression.
 
 **Returns**
@@ -199,25 +212,27 @@ Write a BGR, BGRA or grayscale image to a file. For other color spaces, call `co
 
 **Raises**
 
-`FileNotFoundError` for a missing folder. `cv2.error` for a missing or unsupported extension.
+`cv2.error` for a missing or unsupported extension. `ImazingError` if OpenCV reports that it could not encode the image. `OSError` if the file can't be written.
 
 **Example**
 
 ```python
 img.save("copy.png")
+img.save("out/2026/copy.jpg", quality=90)   # creates out/2026
 ```
 
-### `to_base64(format='.jpg')`
+### `to_base64(format='.jpg', quality=None)`
 
-Encode the image as a data URI.
+Encode the image as a data URI. Like `save()`, it doesn't convert color spaces.
 
 **Parameters**
 
 - `format` (`str`, default `'.jpg'`): File extension, including the dot.
+- `quality` (`int or None`, default `None`): 0 to 100 for `.jpg`, `.jpeg` and `.webp`; lower gives a smaller, lossier payload. `None` uses OpenCV's own default. Lossless formats such as `.png` ignore it.
 
 **Returns**
 
-`str`, such as `data:image/png;base64,...`.
+`str`, such as `data:image/png;base64,...`. The MIME type is the extension without its dot, so `.jpg` gives `image/jpg`. Pass `.jpeg` to get the standard `image/jpeg`.
 
 **Raises**
 
@@ -227,6 +242,7 @@ Encode the image as a data URI.
 
 ```python
 uri = img.to_base64(".png")
+small = img.to_base64(".webp", quality=40)
 ```
 
 ### `to_numpy()`
@@ -273,6 +289,27 @@ Nothing specific to this method.
 thumb = img.clone().resize(width=100)   # img is unchanged
 ```
 
+### Copying and pickling
+
+The standard `copy` and `pickle` tools work on `Imazing`, and on `AnnotatedImage`:
+
+| Call | Result |
+|---|---|
+| `img.clone()` | An independent copy. The usual choice. |
+| `copy.deepcopy(img)` | An independent copy, pixels included. |
+| `copy.copy(img)` | A new object that **shares the pixel array** with the original. Drawing methods write into those pixels, so the change shows in both; filters that replace the array don't. |
+| `pickle.dumps(img)` | Keeps the pixels, `color_space` and `source`, so images can be sent to worker processes. |
+
+For an `AnnotatedImage`, `deepcopy` and `pickle` keep the annotations too.
+
+```python
+import copy
+import pickle
+
+twin = copy.deepcopy(img)
+restored = pickle.loads(pickle.dumps(img))
+```
+
 ### `show(window_name='Imazing Preview', wait=True)`
 
 Open a preview window. Needs a graphical desktop.
@@ -304,9 +341,9 @@ img.show("Preview")
 | `ndim` | `int` | Array dimensions |
 | `channels` | `int` | Usually 1, 3 or 4 |
 | `has_alpha` | `bool` | `True` for 4-channel images |
-| `metadata` | `dict` | `width`, `height`, `channels`, `color_space`, `dtype`, `has_alpha`. For values that reflect later changes, use the properties above. |
+| `metadata` | `dict` | A new snapshot on every access: `width`, `height`, `channels`, `color_space`, `dtype`, `has_alpha`. It follows resizes, crops, color conversions and `load()`. Editing the returned dict doesn't change the image, and the property can't be assigned. |
 
-Public attributes are `image` (the array), `color_space` and `source`. Other attribute lookups are forwarded to the array, so `img.dtype` and `img.mean()` work.
+Public attributes are `image` (the array), `color_space` and `source`. Other attribute lookups are forwarded to the array, so `img.dtype` and `img.mean()` work, and `np.asarray(img)` returns the underlying pixels without copying them.
 
 ```python
 print(img.shape, img.channels, img.color_space, img.dtype)
@@ -388,7 +425,7 @@ img.rotate(15)
 
 ### `flip(horizontal=True, vertical=False)`
 
-Mirror the image. `horizontal` is on by default, so pass `horizontal=False` for a vertical-only flip.
+Mirror the image. `horizontal` is on by default, so pass `horizontal=False` for a vertical-only flip. Passing `False` for both currently flips the image top to bottom instead of doing nothing, so skip the call instead.
 
 **Parameters**
 
@@ -466,7 +503,7 @@ img.warp_perspective(src, dst, (300, 200))
 
 ### `augment_random()`
 
-Apply one random change: a flip, a rotation of up to ±15°, a brightness shift or Gaussian noise. It is for plain images; for annotated data use [Pipelines](guides/pipelines.md). Seed both `random` and `numpy.random` to repeat a result.
+Apply one random change: a flip, a rotation of up to ±15°, a brightness shift of up to ±30, or Gaussian noise at its default strength. It is for plain images. On an `AnnotatedImage` it moves the pixels but not the annotations, so use [Pipelines](guides/pipelines.md) there. Seed both `random` and `numpy.random` to repeat a result.
 
 **Parameters**
 
@@ -489,6 +526,52 @@ import numpy as np
 random.seed(0)
 np.random.seed(0)
 img.augment_random()
+```
+
+## Regional operations
+
+Nine methods can be limited to part of the image:
+
+- Filters: `blur`, `pixelate`, `sharpen`, `morphological`, `denoise`, `add_noise`
+- Color and tone: `adjust_brightness_contrast`, `invert`, `histogram_equalization`
+
+Each takes four extra keyword arguments, all optional. Without `region` the method works on the whole image, exactly as before. Methods that change the image size or channel count, such as `resize()`, `convert_color()`, `detect_edges()` and `segment_threshold()`, don't accept them and raise `TypeError`.
+
+### Region keywords
+
+**Parameters**
+
+- `region` (`tuple, ndarray, list, BoundingBox or None`, default `None`): The area to change. It can be one `(x, y, width, height)` rectangle, an `(N, 4)` array or list of rectangles (the result of `detect_faces()` fits directly), a `BoundingBox`, or a list of `BoundingBox` objects. `None` means the whole image.
+- `shape` (`str`, default `'rect'`): `rect` or `ellipse`. An ellipse is inscribed in each rectangle, and the corners are left untouched.
+- `feather` (`float`, default `0.0`): Edge softness from 0 (hard edge) to 1. The effect fades in over this fraction of the region's half-size (its shorter half-side, for rectangles), so 1 fades from the edge all the way to the center.
+- `expand` (`float`, default `0.0`): Zero or more. Grows each rectangle by this fraction of its width and height on every side, before clipping. `0.2` on a 100 × 50 region adds 20 pixels left and right and 10 pixels above and below.
+
+**Returns**
+
+`Imazing`: this object, modified in place.
+
+**Raises**
+
+`ValueError` if `shape`, `feather` or `expand` is given without `region`, if `shape` isn't `rect` or `ellipse`, if `feather` is outside 0 to 1, if `expand` is negative, or if `region` isn't one of the accepted forms, has a negative width or height, or holds non-finite numbers.
+
+**How regions behave**
+
+- An empty region (`()`, `[]` or an array of shape `(0, 4)`) does nothing, so `img.blur(region=img.detect_faces())` is safe when no face is found.
+- Each rectangle is clipped to the image. One that lies entirely outside it is ignored.
+- The method runs on a copy of just that rectangle, and the result is blended back. Neighborhood filters (blur, sharpen, morphology, denoise) therefore never sample pixels outside the rectangle, which can look slightly different near its border from filtering the whole image and masking afterwards.
+- Several rectangles are processed in order. Where they overlap, a later one sees the result of the earlier ones.
+- Coordinates refer to the image as it is when the call runs.
+- On an `AnnotatedImage` the same keywords work, and `region=pair.annotations.boxes` selects every box.
+
+**Example**
+
+```python
+from imazing import BoundingBox
+
+img.blur("gaussian", 31, region=(40, 30, 120, 90))              # one rectangle
+img.pixelate(8, region=img.detect_faces(),                      # every detected face,
+             shape="ellipse", feather=0.25, expand=0.3)         # soft oval, a bit larger
+img.adjust_brightness_contrast(beta=-40, region=[BoundingBox(0, 0, 80, 60)])
 ```
 
 ## Color and tone
@@ -517,16 +600,17 @@ img.convert_color("gray")
 
 ### `adjust_brightness_contrast(alpha=1.0, beta=0)`
 
-Compute `alpha * pixel + beta` for 8-bit images, capped at 255.
+Compute `alpha * pixel + beta` and clip the result to the range of the data type, so 8-bit values stay between 0 and 255. Results below 0 become 0; they don't wrap around or bounce back. The alpha channel of a BGRA image is left unchanged.
 
 **Parameters**
 
-- `alpha` (`float`, default `1.0`): Contrast gain, typically 1.0 to 3.0.
-- `beta` (`float`, default `0`): Brightness offset, typically 0 to 100.
+- `alpha` (`float`, default `1.0`): Contrast gain. `1.0` leaves contrast unchanged, higher values raise it, and values below `1.0` lower it.
+- `beta` (`float`, default `0`): Brightness offset in pixel-value units. Positive brightens and negative darkens.
+- `region`, `shape`, `feather`, `expand` (optional): See [Regional operations](#regional-operations).
 
 **Returns**
 
-`Imazing`: this object, modified in place. The result is 8-bit.
+`Imazing`: this object, modified in place. The data type is kept.
 
 **Raises**
 
@@ -536,15 +620,16 @@ Nothing specific to this method.
 
 ```python
 img.adjust_brightness_contrast(alpha=1.2, beta=15)
+img.adjust_brightness_contrast(beta=-40)    # darker; dark pixels stop at 0
 ```
 
 ### `invert()`
 
-Invert the pixel values, producing a negative.
+Invert the pixel values, producing a negative. On a BGRA image the alpha channel is inverted too, which makes an opaque image transparent; see [Known issues](known-issues.md).
 
 **Parameters**
 
-None.
+- `region`, `shape`, `feather`, `expand` (optional): See [Regional operations](#regional-operations).
 
 **Returns**
 
@@ -566,7 +651,7 @@ Improve contrast by equalizing brightness. Color is preserved, and so is alpha.
 
 **Parameters**
 
-None.
+- `region`, `shape`, `feather`, `expand` (optional): See [Regional operations](#regional-operations).
 
 **Returns**
 
@@ -592,6 +677,7 @@ Smooth the image.
 
 - `method` (`str`, default `'gaussian'`): `gaussian`, `median`, `box`, or `bilateral` (keeps edges; ignores `ksize`).
 - `ksize` (`int`, default `5`): Kernel size. Even values are raised by one. Median above 5 needs 8-bit.
+- `region`, `shape`, `feather`, `expand` (optional): See [Regional operations](#regional-operations).
 
 **Returns**
 
@@ -607,13 +693,37 @@ Smooth the image.
 img.blur(method="median", ksize=5)
 ```
 
+### `pixelate(blocks=12)`
+
+Apply a mosaic effect: shrink the image to a few blocks, then enlarge it back with hard edges.
+
+**Parameters**
+
+- `blocks` (`int`, default `12`): Number of blocks across the width. The number of block rows follows the aspect ratio, so blocks stay roughly square. Must be at least 1, and a value above the width in pixels leaves the image unchanged. Non-integers are truncated.
+- `region`, `shape`, `feather`, `expand` (optional): See [Regional operations](#regional-operations). With `region=`, `blocks` applies to each rectangle on its own, so the same value gives the same coarseness on a small face and a large one.
+
+**Returns**
+
+`Imazing`: this object, modified in place.
+
+**Raises**
+
+`ValueError` if `blocks` is below 1.
+
+**Example**
+
+```python
+img.pixelate(10)                              # the whole image
+img.pixelate(8, region=img.detect_faces())    # each face, 8 blocks wide
+```
+
 ### `sharpen()`
 
 Apply a 3×3 sharpening filter.
 
 **Parameters**
 
-None.
+- `region`, `shape`, `feather`, `expand` (optional): See [Regional operations](#regional-operations).
 
 **Returns**
 
@@ -631,7 +741,7 @@ img.sharpen()
 
 ### `detect_edges(method='canny', t1=100, t2=200)`
 
-Replace the image with a single-channel edge map.
+Replace the image with a single-channel edge map and set `color_space` to `GRAY`. `sobel` first converts the image to gray from its tracked `color_space`, and clips its output at 255, so strong edges come out bright. `canny` runs on the stored pixels.
 
 **Parameters**
 
@@ -641,7 +751,7 @@ Replace the image with a single-channel edge map.
 
 **Returns**
 
-`Imazing`: this object, modified in place.
+`Imazing`: this object, modified in place. Later calls such as `detect_contours()` and `compute_hash()` work on the result.
 
 **Raises**
 
@@ -662,6 +772,7 @@ Erode, dilate, open or close with a square kernel.
 - `op` (`str`, default `'erode'`): `erode`, `dilate`, `open` or `close`.
 - `ksize` (`int`, default `3`): Kernel side length.
 - `iterations` (`int`, default `1`): Times to apply.
+- `region`, `shape`, `feather`, `expand` (optional): See [Regional operations](#regional-operations).
 
 **Returns**
 
@@ -684,6 +795,7 @@ Remove noise with non-local means. Slow on large images. Alpha is preserved.
 **Parameters**
 
 - `strength` (`int`, default `10`): Filter strength. Higher removes more detail.
+- `region`, `shape`, `feather`, `expand` (optional): See [Regional operations](#regional-operations).
 
 **Returns**
 
@@ -701,7 +813,7 @@ img.denoise(strength=7)
 
 ### `segment_threshold(type='otsu', val=127)`
 
-Replace the image with a single-channel black-and-white mask.
+Replace the image with a single-channel black-and-white mask and set `color_space` to `GRAY`.
 
 **Parameters**
 
@@ -744,13 +856,17 @@ Black out the background with GrabCut. Needs an 8-bit, 3-channel image.
 img.remove_background_grabcut((20, 20, 200, 160))
 ```
 
-### `add_noise(noise_type='gaussian')`
+### `add_noise(noise_type='gaussian', amount=None)`
 
-Add random noise, using NumPy's global random state.
+Add random noise, using NumPy's global random state. Seed `numpy.random` to repeat a result. Gaussian noise always returns an 8-bit image, and on a BGRA image both noise types also change the alpha channel (salt-and-pepper makes pixels transparent); see [Known issues](known-issues.md).
 
 **Parameters**
 
-- `noise_type` (`str`, default `'gaussian'`): `gaussian` (standard deviation about 81 levels, which is very strong) or `salt_pepper` (about 2% black and 2% white pixels).
+- `noise_type` (`str`, default `'gaussian'`): `gaussian` or `salt_pepper`.
+- `amount` (`float or None`, default `None`): Strength. `None` uses the default for the noise type.
+  - `gaussian`: the noise **variance** on a 0 to 1 intensity scale, so the standard deviation is `sqrt(amount)` of the full range. The default `0.01` is about 25 levels on an 8-bit image. Use `0.1` for the very strong noise of earlier versions (about 81 levels before clipping). Any value of 0 or more is accepted.
+  - `salt_pepper`: the **total fraction of pixels** set to black or white, split evenly between the two. The default `0.04` gives about 2% black and 2% white. The range is 0 to 1.
+- `region`, `shape`, `feather`, `expand` (optional): See [Regional operations](#regional-operations).
 
 **Returns**
 
@@ -758,12 +874,14 @@ Add random noise, using NumPy's global random state.
 
 **Raises**
 
-`ValueError` for an unknown type.
+`ValueError` for an unknown type, or an `amount` that isn't a number, is negative, or is above 1 for `salt_pepper`.
 
 **Example**
 
 ```python
-img.add_noise("salt_pepper")
+img.add_noise("salt_pepper", amount=0.02)
+img.add_noise(amount=0.005)                      # light Gaussian noise
+img.add_noise(region=(0, 0, 100, 80))            # only this corner
 ```
 
 ## Detection and recognition
@@ -816,27 +934,38 @@ template = img.clone().crop(50, 40, 60, 60).to_numpy()
 points = img.match_template(template, threshold=0.9)
 ```
 
-### `detect_faces(cascade_path=None)`
+### `detect_faces(cascade_path=None, scale_factor=1.1, min_neighbors=4, min_size=None, max_size=None)`
 
-Find faces with a Haar cascade.
+Find faces with a Haar cascade. The defaults are the values earlier versions used, so calling it with no arguments finds the same faces as before.
 
 **Parameters**
 
-- `cascade_path` (`str or None`, default `None`): Cascade XML file. `None` uses OpenCV's frontal-face model.
+- `cascade_path` (`str, Path or None`, default `None`): Cascade XML file. `None` uses OpenCV's frontal-face model.
+- `scale_factor` (`float`, default `1.1`): Step between image-pyramid scales. Must be greater than 1. Smaller is more thorough and slower.
+- `min_neighbors` (`int`, default `4`): How many overlapping detections a face needs to be kept. Must be 0 or more. Raise it (5 to 8) to cut false positives; lower it to find more faces.
+- `min_size` (`int, (width, height) or None`, default `None`): Ignore faces smaller than this, in pixels. A single int means a square.
+- `max_size` (`int, (width, height) or None`, default `None`): Ignore faces larger than this, in pixels. Same forms as `min_size`.
 
 **Returns**
 
-Array of `(x, y, width, height)` rows, or an empty tuple if none are found.
+`ndarray` of dtype `int32` and shape `(N, 4)`, with one `(x, y, width, height)` row per face. When nothing is found the shape is `(0, 4)`, so `len()` and loops always work. To test for faces use `len(faces)`; `if faces:` isn't a valid test for a NumPy array and raises `ValueError`. Pass the result directly to `region=` on any [regional operation](#regional-operations).
 
 **Raises**
 
-`cv2.error` if the cascade can't be loaded.
+`ValueError` for a `scale_factor` of 1 or less, a negative `min_neighbors`, or a `min_size` or `max_size` that isn't a positive int or pair. `FileNotFoundError` if the cascade file doesn't exist. `ImazingError` if the file isn't a valid cascade.
+
+Each thread loads a cascade once per file path and reuses it, so calling `detect_faces()` on every video frame doesn't rebuild the classifier. A thread that has already loaded a file won't see later edits to it.
 
 **Example**
 
 ```python
-for x, y, w, h in img.detect_faces():
-    img.draw_rect(x, y, w, h)
+faces = img.detect_faces(scale_factor=1.05, min_neighbors=6, min_size=(40, 40))
+
+outlined = img.clone()
+for x, y, w, h in faces:
+    outlined.draw_rect(x, y, w, h)
+
+anonymized = img.clone().pixelate(8, region=faces, shape="ellipse", feather=0.25, expand=0.3)
 ```
 
 ### `decode_qr_barcode()`
@@ -1018,13 +1147,14 @@ Nothing specific to this method.
 print(img.get_stats()["mean"])
 ```
 
-### `compute_hash(size=8)`
+### `compute_hash(size=8, interpolation=cv2.INTER_AREA)`
 
 Average hash, for finding near-duplicates.
 
 **Parameters**
 
 - `size` (`int`, default `8`): Hash grid side; the hash has `size * size` bits.
+- `interpolation` (`int`, default `cv2.INTER_AREA`): OpenCV flag used to shrink the image to `size` × `size`. Area averaging keeps the hash steady under small rotations, resizes and recompression. **Upgrading:** versions through 1.0.1 used `cv2.INTER_LINEAR`, so hashes you stored then won't match the new defaults. Pass `interpolation=cv2.INTER_LINEAR` to reproduce them.
 
 **Returns**
 
@@ -1037,8 +1167,12 @@ Nothing specific to this method.
 **Example**
 
 ```python
+import cv2
+
 other = img.clone().adjust_brightness_contrast(beta=5)
 distance = bin(img.compute_hash() ^ other.compute_hash()).count("1")
+
+old_style = img.compute_hash(interpolation=cv2.INTER_LINEAR)   # matches 1.0.1
 ```
 
 ### `inspect(out_dir='inspect')`
@@ -1068,7 +1202,7 @@ print(report["faces"])
 
 | Exception | Base classes | Raised when |
 |---|---|---|
-| `ImazingError` | `Exception` | Base class for the two below. |
+| `ImazingError` | `Exception` | Base class for the two below. Also raised directly when an image can't be encoded by `save()` or a Haar cascade can't be loaded. |
 | `ImageLoadError` | `ImazingError`, `ValueError` | A source can't be fetched or decoded. |
 | `NoImageLoadedError` | `ImazingError`, `RuntimeError` | An operation needs an image and none is loaded. |
 
@@ -1090,10 +1224,10 @@ imazing logs under the `imazing` logger and is silent until you configure loggin
 These are deliberate or inherent. Bugs are listed separately in [Known issues](known-issues.md).
 
 - EXIF orientation is not applied, so some phone photos load rotated.
+- Images in RGB, HSV, LAB or YUV keep their channel values when written by `save()`, `to_base64()` or the `convert` command. Convert back to BGR first to get an ordinary picture.
 - A string source can read a local file or request any URL, and downloads have no size limit. Don't pass untrusted strings to `Imazing()`.
 - Equalization, denoising, thresholding and GrabCut expect 8-bit images.
 - Contour detection uses a fixed threshold of 127.
 - Template matching has no non-maximum suppression.
-- Noise strength isn't configurable.
-- Text drawing uses OpenCV's Hershey fonts.
+- Text drawing uses OpenCV's Hershey fonts, which can't render most non-ASCII characters.
 - Preview windows, screen capture and webcam capture depend on your hardware and desktop.

@@ -59,7 +59,7 @@ From a list of sources.
 
 **Parameters**
 
-- `sources` (`iterable of str, ndarray or bytes`, required): Image sources.
+- `sources` (`iterable of str, Path, ndarray or bytes`, required): Image sources.
 - `annotations` (`iterable of AnnotationSet or None`, default `None`): One per source.
 
 **Returns**
@@ -292,7 +292,7 @@ clean = ds.drop_invalid()
 
 ### `deduplicate(threshold=0)`
 
-Remove near-duplicates by average hash, keeping the first. Different images can share a hash, so review the result.
+Remove near-duplicates by average hash, keeping the first. Different images can share a hash, so review the result. Hashes come from `compute_hash()` at its defaults, which changed after 1.0.1, so the images kept can differ from older runs (see [Upgrading](../migration.md)).
 
 **Parameters**
 

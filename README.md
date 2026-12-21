@@ -1,10 +1,12 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/banner-light.svg">
-  <img alt="imazing: one chainable API for OpenCV workflows" src="assets/banner-light.svg" width="100%">
+  <img alt="imazing: a chainable API for Python computer vision" src="assets/banner-light.svg" width="100%">
 </picture>
 
+<p align="center">
 **load → transform → detect → save, one call each, no boilerplate glue in between.**
+</p>
 
 <div align = "center">
 
@@ -12,47 +14,18 @@
 
 [![License: MIT](https://img.shields.io/github/license/MeetRVyas/imazing?style=for-the-badge&logo=opensourceinitiative&logoColor=white&label=License&labelColor=000000&color=ffffff)](LICENSE) [![OpenCV](https://img.shields.io/badge/OpenCV-000000?style=for-the-badge&logo=opencv&logoColor=ffffff)](https://opencv.org/)
 
-imazing is a computer-vision toolkit built on OpenCV and NumPy. It puts loading, transforms, filters, detection, OCR, drawing, annotation-aware augmentation and dataset conversion behind one chainable API, with a command-line tool for quick jobs.
-
-**[API reference](docs/API.md)** · **[Guides](docs/guides)** · **[Known issues](docs/known-issues.md)**
+[Quick start](#quick-start) · [Demos](#demos) · [API reference](docs/API.md) · [Guides](docs/guides/)
 
 </div>
 
-## Why this exists
+`imazing` is a Python computer-vision library built on OpenCV and NumPy. It brings image loading, transformations, filtering, detection, analysis, annotations, augmentation, datasets and video into a consistent API, with a CLI for common jobs.
 
-OpenCV workflows tend to accumulate the same handful of steps: load an image, transform it, filter it, run some detection, pull the result back out. Doing that in raw OpenCV means rewriting loader boilerplate and re-wiring the same four or five calls in every script. Imazing wraps those steps behind one object with a chainable API, so a five-step pipeline reads as one expression.
-
-## Supported operations
-
-Imazing provides a chainable, in-place API for building image-processing workflows. Beyond individual image operations, it also supports annotation-aware transformations, reproducible augmentation, dataset management, and video processing.
-
-| Category | Capabilities |
-|---|---|
-| **Image input & capture** | Load from files, URLs, bytes, base64 data URIs, and NumPy arrays; capture from screen, clipboard, and webcam |
-| **Geometry & transformations** | Resize, crop, blur, rotate, flip, pad, perspective warp |
-| **Color & filtering** | Color-space conversion, brightness/contrast adjustment, histogram equalization, blur, sharpen, denoise, noise, and morphological operations |
-| **Segmentation** | Thresholding, edge detection, and background removal |
-| **Detection & recognition** | Haar-cascade face detection, contour detection, template matching, QR code and barcode decoding, and OCR |
-| **Drawing & compositing** | Draw rectangles, circles, and text; overlay images |
-| **Image analysis** | Image statistics, perceptual hashing, and visual inspection reports |
-| **Annotations & augmentation** | Bounding boxes, polygons, keypoints, and masks; annotation-aware geometry and reproducible augmentation pipelines |
-| **Dataset management** | Loading, validation, filtering, deduplication, batching, splitting, and dataset statistics |
-| **Dataset conversion** | COCO, YOLO, Pascal VOC, image/mask folders, and class-folder datasets |
-| **Video processing** | Read frames from cameras, video files, and stream URLs; process and record video |
-| **Command-line interface** | Image inspection, resizing, conversion, rotation, blur, edge and face detection, OCR, and QR/barcode decoding |
-
-Transformations and drawing operations modify the image in place and return the same object for chaining. Use `clone()` to preserve the original.
+The goal is simple: **load an image once, compose operations, and get the result without repeatedly wiring OpenCV calls together.**
 
 ## Quick start
 
 ```bash
 pip install imazing
-```
-
-Optional extras (`ocr`, `qr`, `desktop`, or `full` for all of them):
-
-```bash
-pip install "imazing[full]"
 ```
 
 ```python
@@ -67,82 +40,33 @@ from imazing import Imazing
 )
 ```
 
-Detect faces and outline them:
+Operations that transform or draw on an image modify it **in place** and return the same object, so they can be chained. Use `clone()` when you need to preserve the original. Methods that return results or write output, such as `detect_faces()`, `ocr_text()` and `save()`, end the chain.
+
+### Region-aware processing
+
+Apply supported filters and adjustments only to selected regions. Regions can be rectangles or ellipses, with optional feathering and expansion.
 
 ```python
 from imazing import Imazing
 
-img = Imazing("group.jpg")
-for x, y, w, h in img.detect_faces():
-    img.draw_rect(x, y, w, h)
-img.save("faces.jpg")
+image = Imazing("group.jpg")
+faces = image.detect_faces()
+
+if len(faces):
+    image.pixelate(
+        9,
+        region=faces,
+        shape="ellipse",
+        feather=0.25,
+        expand=0.28,
+    )
+
+image.save("anonymized.jpg")
 ```
 
-Augment an image while keeping its boxes aligned:
+## Demos
 
-```python
-from imazing import AnnotatedImage, AnnotationSet, BoundingBox, Compose, Transform, Uniform
-
-sample = AnnotatedImage(
-    "photo.jpg",
-    AnnotationSet(boxes=[BoundingBox(40, 30, 120, 90, label="cat")]),
-)
-augment = Compose(
-    [Transform("flip", p=0.5), Transform("rotate", angle=Uniform(-15, 15))],
-    seed=42,
-)
-result = augment(sample.clone())
-```
-
-Convert a dataset from COCO to YOLO:
-
-```python
-from imazing import Dataset
-
-dataset = Dataset.from_coco("images/", "annotations.json").drop_invalid()
-train, val, test = dataset.split(0.8, 0.1, 0.1, seed=42)
-train.to_yolo("yolo/train", class_names=["cat", "dog"])
-```
-
-```bash
-imazing info photo.jpg
-imazing resize photo.jpg out.jpg --width 800
-imazing faces group.jpg faces.jpg
-imazing ocr screenshot.png      # needs the ocr extra
-imazing qr ticket.png           # needs the qr extra
-imazing --help
-```
-
-For development: `pip install -e ".[dev]"`, then `pytest -q`.
-
-## Optional dependencies
-
-The core installation includes the image-processing API and CLI. Optional features can be installed independently:
-
-| Extra | Install | Enables | System requirement |
-|---|---|---|---|
-| `ocr` | `pip install "imazing[ocr]"` | OCR with Tesseract (`ocr_text()`) | Tesseract executable and language data |
-| `qr` | `pip install "imazing[qr]"` | QR code and barcode decoding (`decode_qr_barcode()`) | ZBar shared library (`libzbar0` on Debian/Ubuntu) |
-| `desktop` | `pip install "imazing[desktop]"` | Screen capture (`Imazing.capture_screen()`) | Active desktop session |
-| `full` | `pip install "imazing[full]"` | All optional features above | All applicable system requirements |
-
-**Note:** Optional extras install Python dependencies, not external system binaries. Tesseract and ZBar must be installed separately.
-
-On Linux, clipboard image capture also requires `xclip` or `wl-clipboard`. Minimal Linux systems and containers may need additional OpenCV system libraries, such as `libgl1` and `libglib2.0-0`.
-
-Avoid installing another OpenCV package, such as `opencv-python`, alongside `opencv-contrib-python`, as both provide the same `cv2` module.
-
-## How it fits together
-
-```mermaid
-flowchart LR
-    A[image: file, URL, bytes, base64, or array] --> B(Imazing)
-    B --> C[chain transforms]
-    C --> D[detect and analyze]
-    D --> E[save or export]
-```
-
-One object, one entry point. What happens between B and E is just method calls, in whatever order the pipeline needs.
+These examples show the library at two levels: individual image operations and complete applications built by composing them.
 
 ### Image processing
 
@@ -204,7 +128,7 @@ Python 3.10+, built on OpenCV and NumPy. Requests for network loading, Typer for
 
 ## Status
 
-Stable, v1.0.1. Packaged library and CLI, CI across Python 3.10 to 3.12.
+Stable, v1.2.0. Packaged library and CLI, CI across Python 3.10 to 3.12.
 
 ---
 
