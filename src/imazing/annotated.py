@@ -6,8 +6,46 @@ import cv2
 import numpy as np
 
 from .core import Imazing
-from ._validation import NEVER_FORWARD
 from .annotations import AnnotationSet, BoundingBox, Polygon, Keypoints, Mask
+from ._validation import NEVER_FORWARD, non_negative_int
+from .geometry import (
+    apply_random_augmentation,
+    clamp_crop_box,
+    normalize_size,
+    perspective_matrix,
+    rotation_geometry,
+)
+
+
+# Two coordinate conventions are in play:
+#   * "continuous"  -- annotation coordinates. A box covering the whole of a WxH
+#                      image is (0, 0, W, H); pixel i spans [i, i + 1).
+#   * "pixel index" -- what cv2.warpAffine / warpPerspective use: pixel i sits at i.
+# Boxes/polygons/keypoints are transformed with continuous matrices, image and
+# mask pixels with pixel-index matrices. Mixing them up shifts masks by up to a
+# pixel relative to the image (e.g. a flipped mask landing one column off).
+
+_SHIFT_TO_CENTRE = np.array([[1, 0, 0.5], [0, 1, 0.5], [0, 0, 1]], dtype=np.float64)
+_SHIFT_TO_CORNER = np.array([[1, 0, -0.5], [0, 1, -0.5], [0, 0, 1]], dtype=np.float64)
+
+
+def _as_3x3(M: np.ndarray) -> np.ndarray:
+    M = np.asarray(M, dtype=np.float64)
+    if M.shape == (3, 3):
+        return M
+    return np.vstack([M, [0.0, 0.0, 1.0]])
+
+
+def _to_pixel_matrix(M: np.ndarray) -> np.ndarray:
+    """continuous-coordinate matrix -> pixel-index matrix (same shape as input)."""
+    H = _SHIFT_TO_CORNER @ _as_3x3(M) @ _SHIFT_TO_CENTRE
+    return H if np.asarray(M).shape == (3, 3) else H[:2]
+
+
+def _to_continuous_matrix(M: np.ndarray) -> np.ndarray:
+    """pixel-index matrix (what OpenCV warps use) -> continuous-coordinate matrix."""
+    H = _SHIFT_TO_CENTRE @ _as_3x3(M) @ _SHIFT_TO_CORNER
+    return H if np.asarray(M).shape == (3, 3) else H[:2]
 
 
 def _transform_points(points: np.ndarray, M: np.ndarray) -> np.ndarray:
@@ -24,10 +62,27 @@ def _transform_points(points: np.ndarray, M: np.ndarray) -> np.ndarray:
     return transformed.reshape(-1, 2)
 
 
+# dtypes cv2.warp* can handle directly; anything else is round-tripped via float64
+# (exact for integers up to 2**53 with nearest-neighbour sampling).
+_WARPABLE = (np.uint8, np.uint16, np.int16, np.float32, np.float64)
+
+
+def _warp_mask(data: np.ndarray, warp) -> np.ndarray:
+    """Warp a mask without altering its values (instance-id masks can hold > 255)."""
+    dtype = data.dtype
+    if dtype == np.bool_:
+        work = data.astype(np.uint8)
+    elif dtype.type in _WARPABLE:
+        work = data
+    else:
+        work = data.astype(np.float64)
+    return warp(np.ascontiguousarray(work)).astype(dtype)
+
+
 class AnnotatedImage:
     """Couples an Imazing image with its AnnotationSet, so calling
-    .resize()/.crop()/.rotate()/.flip()/.pad()/.warp_perspective() on the
-    pair transforms the image and updates every annotation's coordinates to
+    .resize()/.crop()/.rotate()/.flip()/.pad()/.warp_perspective()/.augment_random()
+    on the pair transforms the image and updates every annotation's coordinates to
     match, instead of requiring the two to be kept in sync by hand.
 
     Boxes are clipped to the new frame and dropped if they end up with no area.
@@ -37,6 +92,9 @@ class AnnotatedImage:
     correctly clipping a polygon to a rectangle needs a real
     polygon-clipping algorithm (e.g. Sutherland-Hodgman), which is more
     than this needs right now.
+
+    Rotating or applying a perspective warp turns a box into the axis-aligned
+    box enclosing its transformed corners, so boxes grow slightly.
 
     Any other Imazing method (blur, convert_color, draw_rect, get_stats,
     ...) is available directly through this wrapper too, delegated to the
@@ -68,6 +126,13 @@ class AnnotatedImage:
     def clone(self) -> "AnnotatedImage":
         return AnnotatedImage(self.image.clone(), self.annotations.copy())
 
+    def load(self, source, color_space=None) -> "AnnotatedImage":
+        """Replace the pixels with a new source. The old annotations described
+        a different picture, so they are cleared (only after the load succeeds)."""
+        self.image.load(source, color_space=color_space)
+        self.annotations = AnnotationSet()
+        return self
+
     # --- Geometry ops kept in sync with annotations -------------------------
 
     def resize(self, width: int | None = None, height: int | None = None, inter=None) -> "AnnotatedImage":
@@ -80,12 +145,19 @@ class AnnotatedImage:
         return self
 
     def crop(self, x: int, y: int, w: int, h: int) -> "AnnotatedImage":
-        self.image.crop(x, y, w, h)
-        M = np.array([[1, 0, -x], [0, 1, -y]], dtype=np.float64)
-        self._apply_transform(M, w, h)
+        img_h, img_w = self.image.shape[:2]
+        # Use the rectangle as actually cropped (clamped to the image), not as
+        # requested: asking for a crop that sticks out of the frame yields a
+        # smaller image, and annotations must follow the real result.
+        x0, y0, x1, y1 = clamp_crop_box(x, y, w, h, img_w, img_h)
+        self.image.crop(x0, y0, x1 - x0, y1 - y0)
+        M = np.array([[1, 0, -x0], [0, 1, -y0]], dtype=np.float64)
+        self._apply_transform(M, x1 - x0, y1 - y0)
         return self
 
     def flip(self, horizontal: bool = True, vertical: bool = False) -> "AnnotatedImage":
+        if not horizontal and not vertical:
+            return self
         img_h, img_w = self.image.shape[:2]  # dimensions unchanged by flip
         self.image.flip(horizontal=horizontal, vertical=vertical)
         M = np.array([
@@ -95,36 +167,42 @@ class AnnotatedImage:
         self._apply_transform(M, img_w, img_h)
         return self
 
-    def rotate(self, angle: float, scale: float = 1.0) -> "AnnotatedImage":
+    def rotate(self, angle: float, scale: float = 1.0, expand: bool = False) -> "AnnotatedImage":
         h, w = self.image.shape[:2]
-        # Mirrors Imazing.rotate()'s own center/matrix computation exactly,
-        # since that matrix isn't otherwise exposed. Keep these in sync if
-        # GeometryMixin.rotate() ever changes.
-        center = (w // 2, h // 2)
-        M = cv2.getRotationMatrix2D(center, angle, scale)
-        self.image.rotate(angle, scale=scale)
-        self._apply_transform(M, w, h)
+        # Same helper Imazing.rotate() uses, so image and annotations can't drift apart.
+        M_pixel, new_w, new_h = rotation_geometry(w, h, angle, scale, expand)
+        self.image.rotate(angle, scale=scale, expand=expand)
+        self._apply_transform(_to_continuous_matrix(M_pixel), new_w, new_h)
         return self
 
-    def pad(self, top: int, bottom: int, left: int, right: int, color=(0, 0, 0)) -> "AnnotatedImage":
+    def pad(self, top: int, bottom: int, left: int, right: int, color=None) -> "AnnotatedImage":
+        top, left = non_negative_int(top, "top"), non_negative_int(left, "left")
         self.image.pad(top, bottom, left, right, color=color)
         new_h, new_w = self.image.shape[:2]
         M = np.array([[1, 0, left], [0, 1, top]], dtype=np.float64)
         self._apply_transform(M, new_w, new_h, clip=False)
         return self
 
-    def warp_perspective(self, src_points: np.ndarray, dst_points: np.ndarray, size: tuple[int, int]) -> "AnnotatedImage":
-        # Mirrors Imazing.warp_perspective()'s own matrix computation, for
-        # the same reason as rotate() above.
-        M = cv2.getPerspectiveTransform(src_points, dst_points)
+    def warp_perspective(self, src_points, dst_points, size: tuple[int, int]) -> "AnnotatedImage":
+        # Same helpers Imazing.warp_perspective() uses.
+        M_pixel = perspective_matrix(src_points, dst_points)
+        size = normalize_size(size)
         self.image.warp_perspective(src_points, dst_points, size)
-        self._apply_transform(M, size[0], size[1])
+        self._apply_transform(_to_continuous_matrix(M_pixel), size[0], size[1])
         return self
+
+    def augment_random(self, rng=None) -> "AnnotatedImage":
+        """One random augmentation. Geometric ones (flip / rotate) move the
+        annotations along with the pixels. ``rng``: see ``Imazing.augment_random``."""
+        return apply_random_augmentation(self, rng)
 
     # --- Internal: apply a transform matrix to every annotation -------------
 
     def _apply_transform(self, M: np.ndarray, new_w: int, new_h: int, clip: bool = True):
+        """``M`` is a 2x3 affine or 3x3 perspective matrix in *continuous*
+        annotation coordinates (see the note at the top of this module)."""
         is_perspective = M.shape[0] == 3
+        M_pixel = _to_pixel_matrix(M)  # for the mask pixels
 
         new_boxes: list[BoundingBox] = []
         for box in self.annotations.boxes:
@@ -140,7 +218,7 @@ class AnnotatedImage:
         new_polygons: list[Polygon] = []
         for poly in self.annotations.polygons:
             pts = _transform_points(poly.as_array(), M)
-            new_polygons.append(Polygon(points=[tuple(p) for p in pts], label=poly.label, score=poly.score))
+            new_polygons.append(Polygon(points=[(float(px), float(py)) for px, py in pts], label=poly.label, score=poly.score))
 
         new_keypoints: list[Keypoints] = []
         for kp in self.annotations.keypoints:
@@ -154,12 +232,11 @@ class AnnotatedImage:
 
         new_masks: list[Mask] = []
         for mask in self.annotations.masks:
-            data = mask.data.astype(np.uint8)
             if is_perspective:
-                warped = cv2.warpPerspective(data, M, (new_w, new_h), flags=cv2.INTER_NEAREST)
+                warp = lambda d: cv2.warpPerspective(d, M_pixel, (new_w, new_h), flags=cv2.INTER_NEAREST)
             else:
-                warped = cv2.warpAffine(data, M, (new_w, new_h), flags=cv2.INTER_NEAREST)
-            new_masks.append(Mask(data=warped.astype(mask.data.dtype), label=mask.label))
+                warp = lambda d: cv2.warpAffine(d, M_pixel, (new_w, new_h), flags=cv2.INTER_NEAREST)
+            new_masks.append(Mask(data=_warp_mask(mask.data, warp), label=mask.label))
 
         self.annotations = AnnotationSet(
             boxes=new_boxes,
@@ -172,16 +249,19 @@ class AnnotatedImage:
     # --- Delegate everything else straight to the underlying image ----------
 
     def __getattr__(self, name):
-        # Only reached when normal lookup fails. Guard against recursion on a half-built
-        # instance (unpickling, copy) and never forward the copy/pickle protocol names.
-        if name in NEVER_FORWARD or "image" not in self.__dict__:
+        # copy/pickle protocol lookups (see NEVER_FORWARD) must never be
+        # forwarded to the image, and reading
+        # ``image`` through __dict__ stops infinite recursion on a
+        # half-constructed instance.
+        image = self.__dict__.get("image")
+        if image is None or name in NEVER_FORWARD:
             raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
-        attr = getattr(self.__dict__["image"], name)
+        attr = getattr(image, name)
         if callable(attr):
             def wrapper(*args, **kwargs):
                 result = attr(*args, **kwargs)
                 # support chaining
                 # e.g. `annotated.blur().draw_rect(...)`.
-                return self if result is self.image else result
+                return self if result is image else result
             return wrapper
         return attr

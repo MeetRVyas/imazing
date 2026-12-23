@@ -2,20 +2,21 @@ import logging
 
 from .core import Imazing
 from .video import VideoStream
-from .exceptions import ImazingError, ImageLoadError, NoImageLoadedError
+from .exceptions import ImazingError, ImageLoadError, ImageSaveError, NoImageLoadedError
 from .annotations import AnnotationSet, BoundingBox, Polygon, Keypoints, Mask, Label
 from .annotated import AnnotatedImage
 from .pipeline import Transform, Compose, OneOf, Uniform, RandInt, Choice
 from .dataset import Dataset, DatasetValidationReport
 from .dataset_stats import DatasetStats
 
-from ._version import __version__
+from ._version import __version__ as __version__
 
 __all__ = [
     'Imazing',
     'VideoStream',
     'ImazingError',
     'ImageLoadError',
+    'ImageSaveError',
     'NoImageLoadedError',
     'AnnotatedImage',
     'AnnotationSet',

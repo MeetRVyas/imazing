@@ -128,7 +128,7 @@ Python 3.10+, built on OpenCV and NumPy. Requests for network loading, Typer for
 
 ## Status
 
-Stable, v1.2.0. Packaged library and CLI, CI across Python 3.10 to 3.12.
+Stable, v1.3.0. Packaged library and CLI, CI across Python 3.10 to 3.12.
 
 ---
 

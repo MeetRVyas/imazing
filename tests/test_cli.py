@@ -252,7 +252,5 @@ class TestQrCommand:
 
         monkeypatch.setattr(features_module, "qr_decode", None)
         result = runner.invoke(app, ["qr", str(input_image_path)])
-        output = result.output.lower()
-
         assert result.exit_code == 1
-        assert any(msg in output for msg in ("not installed", "unavailable"))
+        assert "not installed" in result.output.lower()

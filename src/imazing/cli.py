@@ -7,10 +7,12 @@ pull text off a screenshot, and so on.
 
 from __future__ import annotations
 
+import functools
 import logging
 from pathlib import Path
 from typing import Optional
 
+import cv2
 import typer
 
 from . import Imazing, __version__
@@ -50,12 +52,34 @@ def main(
     )
 
 
+def _fail(message: str) -> "typer.Exit":
+    typer.secho(f"Error: {message}", fg=typer.colors.RED, err=True)
+    return typer.Exit(code=1)
+
+
+def _friendly_errors(command):
+    """Turn expected failures (bad arguments, unreadable/unwritable files,
+    missing optional dependencies, OpenCV rejections) into a one-line
+    ``Error: ...`` and exit code 1 instead of a Python traceback. Genuine bugs
+    (other exception types) still surface normally; use ``-v`` for debug logs."""
+
+    @functools.wraps(command)
+    def wrapper(*args, **kwargs):
+        try:
+            return command(*args, **kwargs)
+        except (ImazingError, ValueError, OSError, ImportError, cv2.error) as exc:
+            logger.debug("command failed", exc_info=True)
+            message = str(exc).strip().splitlines()
+            raise _fail(message[-1] if isinstance(exc, cv2.error) and message else str(exc)) from exc
+
+    return wrapper
+
+
 def _load_or_exit(input_path: Path) -> Imazing:
     try:
         return Imazing(str(input_path))
     except ImazingError as e:
-        typer.secho(f"Error: {e}", fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=1)
+        raise _fail(str(e)) from e
 
 
 def _save(im: Imazing, output: Path):
@@ -64,6 +88,7 @@ def _save(im: Imazing, output: Path):
 
 
 @app.command()
+@_friendly_errors
 def info(input: Path = _INPUT_ARG):
     """Show dimensions, channels, and basic pixel statistics."""
     im = _load_or_exit(input)
@@ -72,6 +97,7 @@ def info(input: Path = _INPUT_ARG):
 
 
 @app.command()
+@_friendly_errors
 def resize(
     input: Path = _INPUT_ARG,
     output: Path = _OUTPUT_ARG,
@@ -88,35 +114,37 @@ def resize(
 
 
 @app.command()
+@_friendly_errors
 def convert(
     input: Path = _INPUT_ARG,
     output: Path = _OUTPUT_ARG,
-    mode: str = typer.Option(..., help="Target color mode: gray, hsv, rgb, lab, bgr."),
+    mode: str = typer.Option(..., help="Target color mode: gray, hsv, rgb, lab, bgr, bgra, yuv."),
 ):
     """Convert an image's color space."""
     im = _load_or_exit(input)
-    try:
-        im.convert_color(mode)
-    except ValueError as e:
-        typer.secho(f"Error: {e}", fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=1)
+    im.convert_color(mode)
     _save(im, output)
 
 
-@app.command()
+# ignore_unknown_options lets a negative angle such as `-45` be read as the
+# ANGLE argument instead of being rejected as an unknown "-4 -5" option.
+@app.command(context_settings={"ignore_unknown_options": True})
+@_friendly_errors
 def rotate(
     input: Path = _INPUT_ARG,
     output: Path = _OUTPUT_ARG,
-    angle: float = typer.Argument(..., help="Rotation angle in degrees (counter-clockwise)."),
+    angle: float = typer.Argument(..., help="Rotation angle in degrees (counter-clockwise; may be negative)."),
     scale: float = typer.Option(1.0, help="Scale factor applied during rotation."),
+    expand: bool = typer.Option(False, "--expand", help="Enlarge the canvas so no corners are cut off."),
 ):
     """Rotate an image around its center."""
     im = _load_or_exit(input)
-    im.rotate(angle, scale=scale)
+    im.rotate(angle, scale=scale, expand=expand)
     _save(im, output)
 
 
 @app.command()
+@_friendly_errors
 def blur(
     input: Path = _INPUT_ARG,
     output: Path = _OUTPUT_ARG,
@@ -130,6 +158,7 @@ def blur(
 
 
 @app.command()
+@_friendly_errors
 def edges(
     input: Path = _INPUT_ARG,
     output: Path = _OUTPUT_ARG,
@@ -144,6 +173,7 @@ def edges(
 
 
 @app.command()
+@_friendly_errors
 def faces(
     input: Path = _INPUT_ARG,
     output: Path = _OUTPUT_ARG,
@@ -176,28 +206,22 @@ def faces(
 
 
 @app.command()
+@_friendly_errors
 def ocr(
     input: Path = _INPUT_ARG,
     lang: str = typer.Option("eng", help="Tesseract language code."),
 ):
     """Extract text from an image. Requires the 'ocr' extra (see README)."""
     im = _load_or_exit(input)
-    try:
-        typer.echo(im.ocr_text(lang=lang))
-    except ImportError as e:
-        typer.secho(f"Error: {e}", fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=1)
+    typer.echo(im.ocr_text(lang=lang))
 
 
 @app.command()
+@_friendly_errors
 def qr(input: Path = _INPUT_ARG):
     """Decode QR codes / barcodes in an image. Requires the 'qr' extra (see README)."""
     im = _load_or_exit(input)
-    try:
-        results = im.decode_qr_barcode()
-    except ImportError as e:
-        typer.secho(f"Error: {e}", fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=1)
+    results = im.decode_qr_barcode()
     if not results:
         typer.echo("No QR codes or barcodes found.")
         return
@@ -206,13 +230,15 @@ def qr(input: Path = _INPUT_ARG):
 
 
 @app.command()
+@_friendly_errors
 def inspect(
     input: Path = _INPUT_ARG,
-    output: Path = _OUTPUT_ARG,
+    output: Path = typer.Argument(..., help="Folder to write the diagnostics report and images into."),
 ):
     """Generate report of an image."""
     im = _load_or_exit(input)
     im.inspect(out_dir=output)
+
 
 if __name__ == "__main__":
     app()

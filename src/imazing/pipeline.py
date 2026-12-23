@@ -37,6 +37,8 @@ class RandInt(Sampler):
     """Samples an int uniformly from [low, high] (inclusive) each time."""
 
     def __init__(self, low: int, high: int):
+        if low > high:
+            raise ValueError(f"RandInt requires low <= high, got low={low}, high={high}.")
         self.low = low
         self.high = high
 
@@ -93,7 +95,13 @@ def _validate_probability(p: float) -> None:
 # --- Pipeline steps ----------------------------------------------------------
 
 class Transform(_SeedableStep):
-    """A single named operation, applied with probability `p`."""
+    """A single named operation, applied with probability `p`.
+
+    Extra keyword arguments are forwarded to the method, except the three
+    reserved names ``name``, ``p`` and ``seed``, which configure the Transform
+    itself (so e.g. ``add_noise``'s own ``seed=`` can't be set through here).
+    A kwarg value with a ``.sample(rng)`` method is sampled afresh on every call.
+    """
 
     def __init__(self, name: str, p: float = 1.0, seed: int | None = None, **kwargs):
         super().__init__(seed=seed)
@@ -111,11 +119,22 @@ class Transform(_SeedableStep):
             for key, value in self.kwargs.items()
         }
         method = getattr(image, self.name)
-        return method(**resolved_kwargs)
+        if self.name in ("add_noise", "augment_random") and not {"rng", "seed"} & resolved_kwargs.keys():
+            resolved_kwargs["rng"] = rng  # so Compose(..., seed=n) is fully reproducible
+        result = method(**resolved_kwargs)
+        # Imazing methods return the (mutated) image so they can be chained, but a
+        # few return something else -- save() used to return None, and
+        # detect_faces()/ocr_text() return data. Handing that to the next step
+        # would crash the pipeline (or make it return None), so only an
+        # image-typed result (e.g. from clone()) replaces the image.
+        if isinstance(result, type(image)):
+            return result
+        return image
 
     def __repr__(self):
-        args = ", ".join(f"{k}={v!r}" for k, v in self.kwargs.items())
-        return f"Transform({self.name!r}, p={self.p}, {args})"
+        parts = [repr(self.name), f"p={self.p}"]
+        parts += [f"{k}={v!r}" for k, v in self.kwargs.items()]
+        return f"Transform({', '.join(parts)})"
 
 
 class OneOf(_SeedableStep):
@@ -140,6 +159,12 @@ class OneOf(_SeedableStep):
             raise ValueError(
                 f"weights (length {len(weights)}) must match transforms (length {len(self.transforms)})."
             )
+        if weights is not None:
+            w = np.asarray(weights, dtype=np.float64)
+            if w.size and (not np.all(np.isfinite(w)) or np.any(w < 0) or w.sum() <= 0):
+                raise ValueError(
+                    f"weights must be finite, non-negative and not all zero, got {list(weights)}."
+                )
         self.weights = list(weights) if weights is not None else None
         self.p = p
 

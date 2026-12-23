@@ -213,7 +213,7 @@ class TestToBase64Quality:
         assert im.to_base64(".png", quality=10) == im.to_base64(".png")
 
     def test_default_call_is_unchanged(self, color_image):
-        assert Imazing(color_image).to_base64().startswith("data:image/jpg;base64,")
+        assert Imazing(color_image).to_base64().startswith("data:image/jpeg;base64,")  # B44
 
 
 # --- hashing -----------------------------------------------------------------------------------------

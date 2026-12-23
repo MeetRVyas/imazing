@@ -77,7 +77,10 @@ class TestLoad:
         _, buf = cv2.imencode(".png", color_image)
         mock_response = Mock()
         mock_response.raise_for_status = Mock()
-        mock_response.raw.read.return_value = buf.tobytes()
+        mock_response.headers = {}
+        # The loader reads via iter_content() so Content-Encoding is decoded;
+        # response.raw.read() returned still-gzipped bytes.
+        mock_response.iter_content.return_value = [buf.tobytes()]
         with patch("imazing.core.requests.get", return_value=mock_response) as mock_get:
             im = Imazing("https://example.com/image.png")
             assert im.image.shape == color_image.shape
@@ -278,7 +281,7 @@ class TestResizeInterpolation:
 
     def test_to_base64_returns_data_uri(self, color_image):
         uri = Imazing(color_image).to_base64()
-        assert uri.startswith("data:image/jpg;base64,")
+        assert uri.startswith("data:image/jpeg;base64,")  # "image/jpg" is not a real MIME type
 
     def test_to_base64_before_load_raises(self):
         with pytest.raises(NoImageLoadedError):
@@ -418,11 +421,12 @@ class TestShow:
         mock_waitkey = Mock(return_value=-1)
         mock_destroy = Mock()
         monkeypatch.setattr(core_module.cv2, "waitKey", mock_waitkey)
-        monkeypatch.setattr(core_module.cv2, "destroyAllWindows", mock_destroy)
+        monkeypatch.setattr(core_module.cv2, "destroyWindow", mock_destroy)
 
         Imazing(color_image).show(wait=True)
         mock_waitkey.assert_called_once()
-        mock_destroy.assert_called_once()
+        # only our own window is closed, not every OpenCV window in the process
+        mock_destroy.assert_called_once_with("Imazing Preview")
 
     def test_wait_false_skips_waitkey(self, monkeypatch, color_image):
         import imazing.core as core_module

@@ -243,6 +243,6 @@ out = Compose([Transform("rotate", angle=Uniform(-10, 10)), anonymize], seed=3)(
 
 ## Limitations
 
-- The seed controls which steps run and which arguments are sampled. Randomness inside `add_noise()` and `augment_random()` comes from the global NumPy and `random` state.
+- The seed controls which steps run and which arguments are sampled. The seed also covers the randomness inside `add_noise()` and `augment_random()` steps.
 - Inside a pipeline, `augment_random()` is meant for plain images only.
 - A fixed `region` is not moved by geometry steps, including on an `AnnotatedImage`.

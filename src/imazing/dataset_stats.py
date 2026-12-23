@@ -3,11 +3,14 @@ pixel statistics, label/class balance, and a corrupt-item count."""
 
 from __future__ import annotations
 
+import logging
 import random as _random
 from collections import Counter
 from dataclasses import dataclass, field
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -32,6 +35,8 @@ class DatasetStats:
 def compute_dataset_stats(dataset, sample: int | None = None, seed: int | None = None) -> DatasetStats:
     """Computes DatasetStats over `dataset`."""
     n = len(dataset)
+    if sample is not None and sample < 0:
+        raise ValueError(f"sample must be >= 0, got {sample}.")
     indices = list(range(n))
     if sample is not None and sample < n:
         indices = _random.Random(seed).sample(indices, sample)
@@ -54,6 +59,7 @@ def compute_dataset_stats(dataset, sample: int | None = None, seed: int | None =
             if img.image is None:
                 raise ValueError("loaded image is empty")
         except Exception:
+            logger.debug("compute_dataset_stats(): item %d failed to load", i, exc_info=True)
             num_corrupt += 1
             continue
 
@@ -75,6 +81,9 @@ def compute_dataset_stats(dataset, sample: int | None = None, seed: int | None =
         for mask in item.annotations.masks:
             if mask.label is not None:
                 label_counts[mask.label] += 1
+        for kp in item.annotations.keypoints:
+            if kp.label is not None:
+                label_counts[kp.label] += 1
 
         c = img.channels
         flat = img.image.reshape(-1, c).astype(np.float64)

@@ -1,6 +1,6 @@
-# imazing 1.0.1 bug report
+# imazing 1.2.0 bug report
 
-44 bugs: **10 high**, 22 medium, 12 low. Checked against the 1.0.1 release on PyPI, whose code matches `main` at `71acc5a` apart from where the version string is defined. The existing 185 tests pass, so none of these are covered by them.
+> **Status: B01-B44 are fixed in 1.3.0.** Their tests now live in `tests/test_known_bugs.py` as ordinary regression tests. The text below is kept as the historical report.
 
 **High** means lost or corrupted data, or a crash in ordinary use. **Medium** means wrong results or a failure with a workaround. **Low** means edge cases and polish.
 
@@ -440,13 +440,9 @@ The default URI starts `data:image/jpg`.
 | String sources can read local files or fetch any URL, with no size limit. | Matters if imazing handles untrusted input, such as in a web service. |
 | Flat images all hash alike, so `deduplicate()` treats solid black and solid white as duplicates. | This is inherent to average hashing. Comparing mean brightness as well would separate them. |
 
-## Release and PyPI page
+## Release
 
-- **Broken images and links on PyPI.** The published README uses relative paths for the banner, demos and `LICENSE`, and its Mermaid diagram shows as source. The updated README in the docs zip uses absolute URLs. A PyPI page only changes when you publish a new release.
-- **Stale claims in the README:** "v1.0.0", "137 passing tests" (185 pass), "changelog" (there is none in the repo), and "every call returns the same object".
 - **`click>=8.1,<8.2`** stops anyone who needs a newer Click from installing imazing alongside it. Re-test and relax the cap if you can.
-- **Fixes will change behavior** for 1.0.1 users. Bump the version and add a changelog.
-- Already done since my first look: `setup.py` and the Python 3.9 classifier are gone.
 
 ## Limits of this check
 

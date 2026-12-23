@@ -359,7 +359,7 @@ The geometry methods below transform both together:
 | Boxes | Become the enclosing axis-aligned box, clipped to the frame; dropped if empty. |
 | Polygons | Transformed, not clipped. |
 | Keypoints | Transformed; points outside the frame become not visible (except after `pad`, which only enlarges it). |
-| Masks | Transformed with nearest-neighbor sampling. `flip()` and `resize()` can misalign them with the pixels (see [Known issues](../known-issues.md)). |
+| Masks | Transformed with nearest-neighbor sampling. |
 | Labels | Unchanged. |
 
 Every other `Imazing` method is also available and leaves the annotations alone. Chainable ones return the `AnnotatedImage`; `save()` writes pixels only. That includes the [region-aware filters](../API.md#regional-operations), whose `region=` takes pixel coordinates of the current image (for example `pair.annotations.boxes`), and `augment_random()`, which moves pixels without moving the annotations.
@@ -370,7 +370,7 @@ Pair an image with its annotations.
 
 **Parameters**
 
-- `image` (`Imazing, str, Path, ndarray or bytes`, required): An `Imazing` is used directly, not copied.
+- `image` (`Imazing, str, ndarray or bytes`, required): An `Imazing` is used directly, not copied.
 - `annotations` (`AnnotationSet or None`, default `None`): Used directly, not copied. `None` starts empty.
 
 **Returns**
@@ -559,7 +559,5 @@ pair.warp_perspective(src, dst, (360, 240))
 ## Limitations
 
 - Polygons are not clipped to the frame.
-- `flip()` moves masks one pixel too far (a mask in the first column disappears), and enlarging with `resize()` leaves gaps in them.
-- Masks pass through 8-bit arrays during geometry operations, so values above 255 wrap around (300 becomes 44).
 - Rotated boxes are looser than the original object.
 - A box and a polygon for the same object are stored separately, with no link between them.

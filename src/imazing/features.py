@@ -6,7 +6,12 @@ import threading
 import cv2
 import numpy as np
 
-from ._validation import requires_image, as_gray
+from ._validation import (
+    expected_channels,
+    gray_uint8,
+    positive_int,
+    requires_image,
+)
 from .exceptions import ImazingError
 
 # Optional imports handled nicely inside functions or here with checks
@@ -71,32 +76,90 @@ def _size_pair(value, name):
     return (w, h)
 
 
+def _decode_payload(raw: bytes) -> str:
+    """Barcode payloads are arbitrary bytes. UTF-8 if it is, else latin-1 (lossless)."""
+    try:
+        return raw.decode('utf-8')
+    except UnicodeDecodeError:
+        return raw.decode('latin-1')
+
+
 class FeatureMixin:
     """Handles Detection, AI, and Recognition"""
 
     @requires_image
-    def detect_contours(self, min_area=100):
-        """Finds contours in the image."""
-        gray = as_gray(self.image, self.color_space)
-        _, thresh = cv2.threshold(gray, 127, 255, cv2.THRESH_BINARY)
+    def detect_contours(self, min_area=100, threshold=127):
+        """Finds contours in the image (external contours of bright regions
+        after thresholding at ``threshold``)."""
+        gray = gray_uint8(self.image, self.color_space)
+        _, thresh = cv2.threshold(gray, threshold, 255, cv2.THRESH_BINARY)
         contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         return [c for c in contours if cv2.contourArea(c) > min_area]
 
+    def _template_to_gray(self, template_img):
+        """Accept an Imazing, an ndarray, or a file path, and return it as
+        8-bit grayscale. Arrays are interpreted by shape (3 channels use this
+        image's own 3-channel color space)."""
+        from .core import Imazing  # local import: core imports this module
+
+        if isinstance(template_img, (str, os.PathLike)):
+            template_img = Imazing(template_img)
+        if isinstance(template_img, Imazing):
+            return gray_uint8(template_img.image, template_img.color_space)
+
+        arr = np.asarray(template_img)
+        if arr.ndim == 3 and arr.shape[2] == 1:
+            arr = arr[:, :, 0]
+        if arr.ndim == 2:
+            space = 'GRAY'
+        elif arr.ndim == 3 and arr.shape[2] == 3:
+            own = self.color_space
+            space = own if own and expected_channels(own) == 3 else 'BGR'
+        elif arr.ndim == 3 and arr.shape[2] == 4:
+            space = 'BGRA'
+        else:
+            raise ValueError(f"Unsupported template shape {arr.shape}.")
+        return gray_uint8(arr, space)
+
     @requires_image
-    def match_template(self, template_img, threshold=0.8):
+    def match_template(self, template_img, threshold=0.8, min_distance=None):
         """Finds a smaller image inside the current image.
 
-        `template_img` is assumed to be in the same color space as this image.
+        ``template_img`` may be an ``Imazing``, a NumPy array or a file path.
+        Arrays with 3 channels are assumed to share this image's color space.
+
+        Returns a list of ``(x, y)`` top-left corners (plain ints), one per
+        distinct match. Neighbouring hits around the same match are merged,
+        keeping the strongest: ``min_distance`` is the per-axis radius in
+        pixels used for that (default: half the template's smaller side; ``0``
+        disables merging and returns every pixel above ``threshold``).
         """
-        gray = as_gray(self.image, self.color_space)
-        tpl = as_gray(template_img, self.color_space)
+        gray = gray_uint8(self.image, self.color_space)
+        tpl = self._template_to_gray(template_img)
+        tpl_h, tpl_w = tpl.shape[:2]
+        if tpl_h > gray.shape[0] or tpl_w > gray.shape[1]:
+            raise ValueError(
+                f"Template ({tpl_w}x{tpl_h}) is larger than the image "
+                f"({gray.shape[1]}x{gray.shape[0]})."
+            )
 
         res = cv2.matchTemplate(gray, tpl, cv2.TM_CCOEFF_NORMED)
-        loc = np.where(res >= threshold)
-        points = []
-        for pt in zip(*loc[::-1]):
-            points.append(pt)
-        return points
+        res = np.nan_to_num(res, nan=-1.0, posinf=-1.0, neginf=-1.0)  # flat regions give NaN/inf
+
+        if min_distance is None:
+            radius = max(1, min(tpl_w, tpl_h) // 2)
+        elif min_distance == 0:
+            radius = 0
+        else:
+            radius = positive_int(min_distance, "min_distance")
+
+        candidates = res >= threshold
+        if radius > 0:
+            size = 2 * radius + 1
+            candidates &= res >= cv2.dilate(res, np.ones((size, size), np.uint8))  # local maxima
+
+        ys, xs = np.nonzero(candidates)
+        return [(int(x), int(y)) for y, x in zip(ys, xs)]
 
     @requires_image
     def detect_faces(self, cascade_path=None, scale_factor=1.1, min_neighbors=4, min_size=None, max_size=None):
@@ -128,7 +191,7 @@ class FeatureMixin:
             extra["maxSize"] = _size_pair(max_size, "max_size")
 
         face_cascade = _load_cascade(cascade_path)
-        gray = as_gray(self.image, self.color_space)
+        gray = gray_uint8(self.image, self.color_space)
         faces = face_cascade.detectMultiScale(
             gray, scaleFactor=scale_factor, minNeighbors=int(min_neighbors), **extra
         )
@@ -136,31 +199,48 @@ class FeatureMixin:
 
     @requires_image
     def decode_qr_barcode(self):
-        """Decodes QR codes or barcodes."""
+        """Decodes QR codes or barcodes.
+
+        Returns a list of ``{'type', 'data', 'rect'}`` dicts. Non-UTF-8
+        payloads are decoded as latin-1 instead of raising.
+        """
 
         if qr_decode is None:
             raise ImportError(
-                "QR/barcode decoding is unavailable. "
+                "QR/barcode decoding is not installed or unusable (pyzbar missing, or "
+                "its zbar library could not be loaded). "
                 "Install it with `pip install imazing[qr]`. "
                 "On Windows, ensure the Visual C++ 2013 "
                 "Redistributable (x64) is installed."
             ) from _PYZBAR_ERROR
 
-        decoded_objects = qr_decode(self.image)
+        # pyzbar reads only the FIRST channel of a multi-channel array (i.e. blue
+        # for BGR), which fails on coloured codes; hand it a proper luminance image.
+        gray = np.ascontiguousarray(gray_uint8(self.image, self.color_space))
+        decoded_objects = qr_decode(gray)
         results = []
         for obj in decoded_objects:
             results.append({
                 'type': obj.type,
-                'data': obj.data.decode('utf-8'),
+                'data': _decode_payload(obj.data),
                 'rect': obj.rect
             })
         return results
 
     @requires_image
-    def ocr_text(self, lang='eng'):
-        """Extracts text using Tesseract."""
-        if not pytesseract: raise ImportError("pytesseract not installed")
-        # Preprocessing for better OCR
-        gray = as_gray(self.image, self.color_space)
-        gray = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)[1]
+    def ocr_text(self, lang='eng', preprocess=True):
+        """Extracts text using Tesseract.
+
+        With ``preprocess=True`` (default) the image is grayscaled and Otsu
+        binarised first; pass ``False`` to give Tesseract the grayscale image
+        as-is (better for photos with uneven lighting or coloured text).
+        """
+        if not pytesseract:
+            raise ImportError(
+                "pytesseract not installed. Install it with `pip install imazing[ocr]`; "
+                "the Tesseract OCR engine itself must also be installed."
+            )
+        gray = gray_uint8(self.image, self.color_space)
+        if preprocess:
+            gray = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)[1]
         return pytesseract.image_to_string(gray, lang=lang)

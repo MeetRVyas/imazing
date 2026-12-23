@@ -1,5 +1,6 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+# >=77 is needed for the PEP 639 `license = "MIT"` / `license-files` fields.
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -32,8 +33,9 @@ dependencies = [
     "opencv-contrib-python>=4.5,<5.0",
     "numpy>=1.21",
     "requests>=2.25",
-    "typer>=0.12",
-    "click>=8.1,<8.2",
+    # typer 0.16 is the first release compatible with click 8.2+.
+    "typer>=0.16",
+    "click>=8.1",
     "pillow>=9.0"
 ]
 
@@ -60,8 +62,11 @@ Issues = "https://github.com/MeetRVyas/imazing/issues"
 [project.scripts]
 imazing = "imazing.cli:app"
 
+[tool.setuptools.dynamic]
+version = { attr = "imazing._version.__version__" }
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
-[tool.setuptools.dynamic]
-version = {attr = "imazing._version.__version__"}
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -9,6 +9,7 @@ shows up per-item, at __getitem__ time.
 
 from __future__ import annotations
 
+import os
 import random as _random
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,7 +23,15 @@ from .exceptions import ImazingError
 
 DEFAULT_IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.bmp', '.webp', '.tif', '.tiff')
 
-ItemSource = str | np.ndarray | bytes
+ItemSource = str | os.PathLike | np.ndarray | bytes
+
+
+def _normalize_extensions(extensions: Iterable[str]) -> set[str]:
+    """Lower-case suffixes with a guaranteed leading dot, so ``"jpg"`` and
+    ``".JPG"`` both work (a bare ``"jpg"`` used to silently match nothing)."""
+    if isinstance(extensions, str):
+        extensions = (extensions,)
+    return {("." + e.lstrip(".")).lower() for e in extensions}
 
 
 @dataclass
@@ -46,6 +55,7 @@ class Dataset:
 
     def __init__(self, items: list[tuple[ItemSource, AnnotationSet]] | None = None):
         self._items: list[tuple[ItemSource, AnnotationSet]] = list(items) if items else []
+        self._class_names: list[str] | None = None
 
     # --- Construction --------------------------------------------------------
 
@@ -81,11 +91,13 @@ class Dataset:
         `directory`. Matches `pattern` (a glob) if given, otherwise every
         file whose suffix is in `extensions`."""
         directory = Path(directory)
+        if not directory.is_dir():
+            raise FileNotFoundError(f"Image directory not found: {str(directory)!r}.")
         glob_fn = directory.rglob if recursive else directory.glob
         if pattern is not None:
             paths = sorted(p for p in glob_fn(pattern) if p.is_file())
         else:
-            exts = {e.lower() for e in extensions}
+            exts = _normalize_extensions(extensions)
             paths = sorted(p for p in glob_fn("*") if p.is_file() and p.suffix.lower() in exts)
         return cls.from_paths([str(p) for p in paths])
 
@@ -99,7 +111,9 @@ class Dataset:
         layout: `root/<class_name>/<image files>`. Each item gets a single
         `Label(name=<class_name>)` annotation."""
         root = Path(root)
-        exts = {e.lower() for e in extensions}
+        if not root.is_dir():
+            raise FileNotFoundError(f"Dataset root directory not found: {str(root)!r}.")
+        exts = _normalize_extensions(extensions)
         items = []
         for class_dir in sorted(p for p in root.iterdir() if p.is_dir()):
             for image_path in sorted(class_dir.iterdir()):
@@ -108,6 +122,18 @@ class Dataset:
         return cls(items)
 
     # --- Sequence protocol -----------------------------------------------------
+
+    @property
+    def class_names(self) -> list[str]:
+        """Box/polygon labels in category-id order. Inherited by subset(), split()
+        and filter(), so every split exports the same COCO category ids."""
+        if self._class_names is None:
+            names = {}
+            for _, aset in self._items:
+                for a in [*aset.boxes, *aset.polygons]:
+                    names.setdefault(a.label if a.label is not None else "unlabeled", None)
+            self._class_names = list(names)
+        return list(self._class_names)
 
     def __len__(self) -> int:
         return len(self._items)
@@ -138,10 +164,14 @@ class Dataset:
         seed: int | None = None,
         drop_last: bool = False,
     ):
-        """Yields lists of AnnotatedImage of length `batch_size` (the last
-        batch may be shorter, unless drop_last=True)."""
+        """Returns an iterator of lists of AnnotatedImage of length `batch_size`
+        (the last batch may be shorter, unless drop_last=True). Arguments are
+        validated immediately, not on the first iteration."""
         if batch_size < 1:
             raise ValueError(f"batch_size must be >= 1, got {batch_size}.")
+        return self._iter_batches(batch_size, shuffle, seed, drop_last)
+
+    def _iter_batches(self, batch_size, shuffle, seed, drop_last):
         order = list(range(len(self)))
         if shuffle:
             _random.Random(seed).shuffle(order)
@@ -153,7 +183,9 @@ class Dataset:
 
     def subset(self, indices: Iterable[int]) -> "Dataset":
         """A new Dataset containing only the given indices, in that order."""
-        return Dataset([self._items[i] for i in indices])
+        result = Dataset([self._items[i] for i in indices])
+        result._class_names = self.class_names  # keep category ids stable across splits
+        return result
 
     def split(
         self,
@@ -165,13 +197,22 @@ class Dataset:
         """Splits into (train, val, test) Datasets by shuffled fraction.
         train + val + test must sum to 1.0 (within floating-point
         tolerance)."""
+        for name, fraction in (("train", train), ("val", val), ("test", test)):
+            if not 0.0 <= fraction <= 1.0:
+                raise ValueError(f"{name} must be between 0.0 and 1.0, got {fraction}.")
         total = train + val + test
         if not np.isclose(total, 1.0):
             raise ValueError(f"train + val + test must sum to 1.0, got {total}.")
         order = list(range(len(self)))
         _random.Random(seed).shuffle(order)
-        n_train = round(train * len(order))
-        n_val = round(val * len(order))
+        # largest-remainder allocation: sizes follow the fractions, and a zero
+        # fraction never receives an item
+        exact = [f * len(order) for f in (train, val, test)]
+        counts = [int(e + 1e-9) for e in exact]
+        by_remainder = sorted(range(3), key=lambda n: (counts[n] - exact[n], n))
+        for n in by_remainder[:len(order) - sum(counts)]:
+            counts[n] += 1
+        n_train, n_val = counts[0], counts[1]
         train_idx = order[:n_train]
         val_idx = order[n_train:n_train + n_val]
         test_idx = order[n_train + n_val:]
@@ -212,17 +253,22 @@ class Dataset:
         default) only removes exact hash matches (O(n), via a set).
         `threshold > 0` also removes any hash within that Hamming distance
         of a hash already kept -- O(n^2), fine for small/medium datasets,
-        not built to scale to huge ones."""
+        not built to scale to huge ones. Run `drop_invalid()` first if some
+        files may be unreadable."""
+        if threshold < 0:
+            raise ValueError(f"threshold must be >= 0, got {threshold}.")
         kept_hashes: list[int] = []
+        kept_set: set[int] = set()
         keep_indices: list[int] = []
         for i in range(len(self)):
             h = self[i].image.compute_hash()
             if threshold == 0:
-                is_duplicate = h in kept_hashes
+                is_duplicate = h in kept_set
             else:
-                is_duplicate = any(bin(h ^ kh).count("1") <= threshold for kh in kept_hashes)
+                is_duplicate = any((h ^ kh).bit_count() <= threshold for kh in kept_hashes)
             if not is_duplicate:
                 kept_hashes.append(h)
+                kept_set.add(h)
                 keep_indices.append(i)
         return self.subset(keep_indices)
 
@@ -241,9 +287,10 @@ class Dataset:
         from .dataset_formats import load_coco
         return load_coco(images_dir, annotation_file)
 
-    def to_coco(self, output_dir: str | Path, annotation_file: str = "annotations.json", copy_images: bool = True):
+    def to_coco(self, output_dir: str | Path, annotation_file: str = "annotations.json", copy_images: bool = True,
+                class_names: Sequence[str] | None = None):
         from .dataset_formats import save_coco
-        return save_coco(self, output_dir, annotation_file, copy_images=copy_images)
+        return save_coco(self, output_dir, annotation_file, copy_images=copy_images, class_names=class_names)
 
     @classmethod
     def from_yolo(cls, images_dir: str | Path, labels_dir: str | Path, classes_file: str | Path) -> "Dataset":

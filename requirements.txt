@@ -1,9 +1,9 @@
-opencv-python
 opencv-contrib-python
 numpy
 requests
+typer
+click
 pyautogui
-pyperclip
 pillow
 pytesseract
 pyzbar
