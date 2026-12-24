@@ -4,7 +4,8 @@ plus a per-image container (AnnotationSet) that groups them together."""
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from typing import Iterator
 
 import numpy as np
 
@@ -21,6 +22,7 @@ class BoundingBox:
     height: float
     label: str | None = None
     score: float | None = None
+    text: str | None = None  # content read from the region (an OCR word, a QR payload, a marker id)
 
     def __post_init__(self):
         # written as "not >= 0" so NaN is rejected too
@@ -41,6 +43,24 @@ class BoundingBox:
     def area(self) -> float:
         return self.width * self.height
 
+    @property
+    def center(self) -> tuple[float, float]:
+        return (self.x + self.width / 2.0, self.y + self.height / 2.0)
+
+    def as_tuple(self) -> tuple[float, float, float, float]:
+        """``(x, y, width, height)``, the layout ``detect_faces()`` and ``region=`` use."""
+        return (self.x, self.y, self.width, self.height)
+
+    def iou(self, other: "BoundingBox") -> float:
+        """Intersection over union with ``other``, from 0 (disjoint) to 1 (identical)."""
+        iw = min(self.x2, other.x2) - max(self.x, other.x)
+        ih = min(self.y2, other.y2) - max(self.y, other.y)
+        if iw <= 0 or ih <= 0:
+            return 0.0
+        inter = iw * ih
+        union = self.area + other.area - inter
+        return float(inter / union) if union > 0 else 0.0
+
     def corners(self) -> np.ndarray:
         """The 4 corners as an (4, 2) array: TL, TR, BR, BL."""
         return np.array([
@@ -60,7 +80,22 @@ class BoundingBox:
         x2, y2 = min(self.x2, width), min(self.y2, height)
         if x2 <= x1 or y2 <= y1:
             return None
-        return BoundingBox(x1, y1, x2 - x1, y2 - y1, label=self.label, score=self.score)
+        return replace(self, x=x1, y=y1, width=x2 - x1, height=y2 - y1)
+
+
+def non_max_suppression(boxes: list[BoundingBox], iou_threshold: float = 0.5) -> list[BoundingBox]:
+    """Keep the best-scoring box out of every group of overlapping boxes.
+
+    Boxes are visited from the highest score down (a missing score counts as 0);
+    one is kept only if it overlaps no already-kept box by more than ``iou_threshold``.
+    """
+    if not 0.0 <= iou_threshold <= 1.0:
+        raise ValueError(f"iou_threshold must be between 0 and 1, got {iou_threshold}.")
+    kept: list[BoundingBox] = []
+    for box in sorted(boxes, key=lambda b: -(b.score or 0.0)):
+        if all(box.iou(other) <= iou_threshold for other in kept):
+            kept.append(box)
+    return kept
 
 
 @dataclass
@@ -171,6 +206,17 @@ class AnnotationSet:
 
     def is_empty(self) -> bool:
         return not (self.boxes or self.polygons or self.keypoints or self.masks or self.labels)
+
+    def __len__(self) -> int:
+        """Total number of annotations of every kind (so an empty set is falsy)."""
+        return sum(map(len, (self.boxes, self.polygons, self.keypoints, self.masks, self.labels)))
+
+    def __iter__(self) -> Iterator[Annotation]:
+        yield from self.boxes
+        yield from self.polygons
+        yield from self.keypoints
+        yield from self.masks
+        yield from self.labels
 
     def copy(self) -> "AnnotationSet":
         """An independent deep copy."""

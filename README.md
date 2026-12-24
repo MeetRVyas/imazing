@@ -64,6 +64,19 @@ if len(faces):
 image.save("anonymized.jpg")
 ```
 
+### Whole tasks in one line
+
+```python
+from imazing.apps import anonymize_video, detect_motion, scan_document, stitch
+
+scan_document("receipt.jpg", mode="bw").save("flat.png")
+anonymize_video("street.mp4", "safe.mp4")
+stitch(["left.jpg", "right.jpg"]).save("wide.jpg")
+events = detect_motion("cctv.mp4")
+```
+
+Also: screenshot diffs, contact sheets, ArUco markers, camera calibration, colour finding and blur filtering for datasets. See the [apps guide](docs/guides/apps.md).
+
 ## Demos
 
 These examples show the library at two levels: individual image operations and complete applications built by composing them.
@@ -114,6 +127,7 @@ Extract text from images with a single call:
 | Page | Covers |
 |---|---|
 | [API reference](https://github.com/MeetRVyas/imazing/blob/main/docs/API.md) | Loading, transforms, filters, detection, drawing, analysis |
+| [Apps](https://github.com/MeetRVyas/imazing/blob/main/docs/guides/apps.md) | Scanner, anonymizer, diff, motion, panorama, markers, calibration |
 | [Annotations](https://github.com/MeetRVyas/imazing/blob/main/docs/guides/annotations.md) | Boxes, polygons, keypoints, masks, `AnnotatedImage` |
 | [Pipelines](https://github.com/MeetRVyas/imazing/blob/main/docs/guides/pipelines.md) | Reproducible random augmentation |
 | [Datasets](https://github.com/MeetRVyas/imazing/blob/main/docs/guides/datasets.md) | COCO, YOLO, Pascal VOC, mask and class folders |
@@ -128,7 +142,7 @@ Python 3.10+, built on OpenCV and NumPy. Requests for network loading, Typer for
 
 ## Status
 
-Stable, v1.3.0. Packaged library and CLI, CI across Python 3.10 to 3.12.
+Stable, v1.4.0. Packaged library and CLI, CI across Python 3.10 to 3.12.
 
 ---
 

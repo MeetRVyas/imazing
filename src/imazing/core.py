@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import logging
 import os
 from typing import Optional, Union
@@ -16,6 +17,7 @@ from .filters import FilterMixin
 from .features import FeatureMixin
 from .draw import DrawMixin
 from .analysis import AnalysisMixin
+from .quality import QualityMixin
 from .exceptions import ImageLoadError, ImageSaveError
 from ._validation import (
     NEVER_FORWARD,
@@ -63,6 +65,35 @@ _MIME_TYPES = {
 }
 
 
+# EXIF orientation value -> the array operation that turns the stored pixels upright.
+_EXIF_TRANSFORMS = {
+    2: lambda a: cv2.flip(a, 1),
+    3: lambda a: cv2.flip(a, -1),
+    4: lambda a: cv2.flip(a, 0),
+    5: lambda a: cv2.transpose(a),
+    6: lambda a: cv2.rotate(a, cv2.ROTATE_90_CLOCKWISE),
+    7: lambda a: cv2.flip(cv2.transpose(a), -1),
+    8: lambda a: cv2.rotate(a, cv2.ROTATE_90_COUNTERCLOCKWISE),
+}
+
+
+def _exif_orientation(data: bytes) -> int:
+    """The EXIF orientation (1-8) of an encoded image; 1 when absent or unreadable."""
+    if Image is None:
+        return 1
+    try:
+        with Image.open(io.BytesIO(data)) as probe:  # lazy: reads headers only
+            # Pillow decodes a whole PNG to look for EXIF, so only ask when the header has it.
+            if probe.format == "PNG" and "exif" not in probe.info:
+                return 1
+            if probe.format not in ("JPEG", "MPO", "WEBP", "PNG"):
+                return 1
+            return int(probe.getexif().get(0x0112, 1))
+    except Exception:  # damaged metadata must never stop an otherwise readable image loading
+        logger.debug("could not read EXIF orientation", exc_info=True)
+        return 1
+
+
 def _encode_params(ext, quality=None, png_compression=None):
     """cv2.imencode/imwrite parameters for a lossy ``quality`` or a PNG compression level."""
     if quality is not None and ext in ('.jpg', '.jpeg'):
@@ -74,7 +105,8 @@ def _encode_params(ext, quality=None, png_compression=None):
     return []
 
 
-class Imazing(GeometryMixin, ColorMixin, FilterMixin, FeatureMixin, DrawMixin, AnalysisMixin):
+class Imazing(GeometryMixin, ColorMixin, FilterMixin, FeatureMixin, DrawMixin, AnalysisMixin,
+              QualityMixin):
     """
     Imazing Core: Inherits from all Mixins to provide a unified API.
 
@@ -85,18 +117,18 @@ class Imazing(GeometryMixin, ColorMixin, FilterMixin, FeatureMixin, DrawMixin, A
     #: Upper bound on the size of an image downloaded from a URL (bytes).
     MAX_URL_BYTES = 64 * 1024 * 1024
 
-    def __init__(self, source: SourceType = None, color_space: Optional[str] = None):
+    def __init__(self, source: SourceType = None, color_space: Optional[str] = None, apply_exif: bool = True):
         self.image: Optional[np.ndarray] = None
         self.source: Optional[str] = None
         self._color_space: Optional[str] = None
         self._extra_metadata: dict = {}
 
         if source is not None:
-            self.load(source, color_space=color_space)
+            self.load(source, color_space=color_space, apply_exif=apply_exif)
 
     # --- I/O Operations ---
 
-    def load(self, source: SourceType, color_space: Optional[str] = None):
+    def load(self, source: SourceType, color_space: Optional[str] = None, apply_exif: bool = True):
         """Smart loader that detects source type (path, URL, data URI, bytes, array).
 
         Accepts ``str`` / ``os.PathLike`` file paths, ``http(s)://`` URLs,
@@ -108,10 +140,14 @@ class Imazing(GeometryMixin, ColorMixin, FilterMixin, FeatureMixin, DrawMixin, A
         example ``"RGB"`` for an array that came from Pillow or matplotlib);
         by default it is inferred from the channel count.
 
+        Encoded images carrying an EXIF orientation tag (most phone photos) are
+        turned upright, as photo viewers show them. Pass ``apply_exif=False`` to
+        get the pixels exactly as stored, e.g. to match annotations made on them.
+
         The load is atomic: if it fails, the previously loaded image (if any)
         is left untouched.
         """
-        image, label, inherited_space = self._decode_source(source)
+        image, label, inherited_space = self._decode_source(source, apply_exif)
 
         if color_space is not None:
             color_space = str(color_space).upper()
@@ -132,7 +168,7 @@ class Imazing(GeometryMixin, ColorMixin, FilterMixin, FeatureMixin, DrawMixin, A
         self._color_space = color_space or infer_color_space(image)
         return self
 
-    def _decode_source(self, source):
+    def _decode_source(self, source, apply_exif=True):
         """Return ``(array, source_label, color_space_or_None)`` or raise ImageLoadError."""
         if isinstance(source, Imazing):
             if source.image is None:
@@ -155,31 +191,35 @@ class Imazing(GeometryMixin, ColorMixin, FilterMixin, FeatureMixin, DrawMixin, A
 
         if isinstance(source, str):
             if source.startswith(("http://", "https://")):
-                return self._decode_bytes(self._fetch_url(source), "URL response"), source, None
+                return self._decode_bytes(self._fetch_url(source), "URL response", apply_exif), source, None
             if source.startswith("data:image"):
-                return self._decode_bytes(self._decode_data_uri(source), "data URI"), "data-uri", None
+                return self._decode_bytes(self._decode_data_uri(source), "data URI", apply_exif), "data-uri", None
             if os.path.isfile(source):
                 try:
                     # np.fromfile (instead of cv2.imread) handles unicode paths on Windows.
                     data = np.fromfile(source, dtype=np.uint8)
                 except OSError as exc:
                     raise ImageLoadError(f"Could not read image file {source!r}: {exc}") from exc
-                return self._decode_bytes(data, f"file {source!r}"), source, None
+                return self._decode_bytes(data, f"file {source!r}", apply_exif), source, None
             raise ImageLoadError(f"Could not load image from source: {source!r} (no such file).")
 
         if isinstance(source, (bytes, bytearray, memoryview)):
-            return self._decode_bytes(source, "bytes"), "bytes", None
+            return self._decode_bytes(source, "bytes", apply_exif), "bytes", None
 
         raise ImageLoadError(f"Unsupported image source type: {type(source).__name__}.")
 
     @staticmethod
-    def _decode_bytes(data, what):
+    def _decode_bytes(data, what, apply_exif=True):
         buffer = np.frombuffer(data, dtype=np.uint8) if not isinstance(data, np.ndarray) else data
         if buffer.size == 0:
             raise ImageLoadError(f"No image data in {what}.")
         image = cv2.imdecode(buffer, cv2.IMREAD_UNCHANGED)
         if image is None:
             raise ImageLoadError(f"Could not decode {what} as an image.")
+        if apply_exif:
+            transform = _EXIF_TRANSFORMS.get(_exif_orientation(buffer.tobytes()))
+            if transform is not None:
+                image = transform(image)
         return image
 
     @classmethod

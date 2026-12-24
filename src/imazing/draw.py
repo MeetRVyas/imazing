@@ -1,11 +1,24 @@
 from __future__ import annotations
 
+import numbers
 import os
+import zlib
 
 import cv2
 import numpy as np
 
 from ._validation import channel_count, normalize_color, requires_image
+from .annotations import BoundingBox, Keypoints, Label, Mask, Polygon
+
+# Distinct, readable BGR colours; a label always gets the same one.
+_PALETTE = [
+    (96, 220, 110), (40, 190, 255), (240, 140, 60), (200, 90, 220), (70, 70, 240),
+    (220, 220, 60), (60, 140, 255), (180, 120, 255), (150, 200, 40), (255, 160, 190),
+]
+
+
+def _color_for(label):
+    return _PALETTE[zlib.crc32(str(label).encode("utf-8")) % len(_PALETTE)]
 
 
 def _normalize_color(image, color):
@@ -151,4 +164,104 @@ class DrawMixin:
         overlay_crop = overlay_img[src_y0:src_y1, src_x0:src_x1]
 
         self.image[dest_y0:dest_y1, dest_x0:dest_x1] = _blend(roi, overlay_crop, alpha)
+        return self
+
+    @requires_image
+    def draw_line(self, x1, y1, x2, y2, color=(0, 255, 0), thickness=2):
+        color = _normalize_color(self.image, color)
+        cv2.line(self.image, (_i(x1), _i(y1)), (_i(x2), _i(y2)), color, _i(thickness))
+        return self
+
+    @requires_image
+    def draw_polygon(self, points, color=(0, 255, 0), thickness=2, closed=True):
+        """Outline a sequence of ``(x, y)`` points; ``thickness=-1`` fills the shape."""
+        array = np.floor(np.asarray(points, dtype=np.float64).reshape(-1, 2) + 0.5).astype(np.int32)
+        if len(array) == 0:
+            return self
+        color = _normalize_color(self.image, color)
+        if _i(thickness) < 0:
+            cv2.fillPoly(self.image, [array], color)
+        else:
+            cv2.polylines(self.image, [array], bool(closed), color, _i(thickness))
+        return self
+
+    @requires_image
+    def draw(self, annotations, color=None, thickness=None, labels=True, mask_alpha=0.4):
+        """Render annotations: an ``AnnotationSet`` (e.g. from ``find_faces()``), a
+        single annotation, or a list of them.
+
+        ``color`` is BGR; by default each label gets its own colour. ``thickness``
+        and the text size default to values that suit the image's size. Set
+        ``labels=False`` to draw shapes only.
+        """
+        if isinstance(annotations, (BoundingBox, Polygon, Keypoints, Mask, Label)):
+            annotations = [annotations]
+        items = list(annotations)
+        for item in items:
+            if not isinstance(item, (BoundingBox, Polygon, Keypoints, Mask, Label)):
+                raise TypeError(f"Cannot draw a {type(item).__name__}; expected annotation objects.")
+        if isinstance(color, numbers.Real):
+            color = (color, color, color)
+        has_boxes = any(isinstance(item, BoundingBox) for item in items)
+
+        height, width = self.image.shape[:2]
+        if thickness is None:
+            thickness = max(1, round(min(height, width) / 300))
+        font = max(0.4, min(height, width) / 900)
+
+        def caption(text, x, y, paint):
+            if not labels or not text:
+                return
+            text = text.encode("ascii", "replace").decode("ascii")  # OpenCV's font is ASCII only
+            text = text if len(text) <= 40 else text[:37] + "..."
+            (tw, th), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, font, 1)
+            x = min(max(0, _i(x)), max(0, width - tw - 4))
+            y = _i(y)
+            top = y - th - base - 4
+            if top < 0:  # no room above the shape: put the caption just inside it
+                top = max(0, y)
+            self.draw_rect(x, top, tw + 4, th + base + 3, color=paint, thickness=-1)
+            light = 0.114 * paint[0] + 0.587 * paint[1] + 0.299 * paint[2] > 130
+            self.draw_text(text, x + 2, top + th + 2, size=font,
+                           color=(0, 0, 0) if light else (255, 255, 255))
+
+        label_row = 0
+        # Masks go first so outlines and captions stay readable on top of them.
+        for item in sorted(items, key=lambda a: not isinstance(a, Mask)):
+            name = item.name if isinstance(item, Label) else item.label
+            paint = tuple(color) if color is not None else _color_for(name)
+            if isinstance(item, Mask):
+                if item.data.shape[:2] != (height, width):
+                    raise ValueError(
+                        f"Mask shape {item.data.shape[:2]} doesn't match the image {(height, width)}."
+                    )
+                inside = item.data > 0
+                if inside.any():
+                    pixels = self.image[inside].astype(np.float32)
+                    tint = np.asarray(_normalize_color(self.image, paint), dtype=np.float32)
+                    if np.issubdtype(self.image.dtype, np.integer) and self.image.dtype != np.uint8:
+                        tint = tint * 257.0
+                    mixed = pixels * (1 - mask_alpha) + tint * mask_alpha
+                    self.image[inside] = mixed.astype(self.image.dtype).reshape(self.image[inside].shape)
+            elif isinstance(item, BoundingBox):
+                self.draw_rect(item.x, item.y, item.width, item.height, color=paint, thickness=thickness)
+                if item.text is not None:  # words and code payloads: a score would crowd the neighbours
+                    words = item.text
+                elif item.label and item.score is not None:
+                    words = f"{item.label} {item.score:.2f}"
+                else:
+                    words = item.label
+                caption(words, item.x, item.y, paint)
+            elif isinstance(item, Polygon):
+                self.draw_polygon(item.points, color=paint, thickness=thickness)
+                if not has_boxes and item.points:  # otherwise the box already carries the caption
+                    caption(item.label, min(x for x, _ in item.points), min(y for _, y in item.points), paint)
+            elif isinstance(item, Keypoints):
+                for x, y, visible in item.points:
+                    if visible:
+                        self.draw_circle(x, y, thickness + 1, color=paint)
+            elif isinstance(item, Label):
+                text = item.name if item.score is None else f"{item.name} {item.score:.2f}"
+                label_row += 1
+                caption(text, 2, label_row * (int(font * 30) + 10), paint)
         return self

@@ -3,7 +3,9 @@ import logging
 from .core import Imazing
 from .video import VideoStream
 from .exceptions import ImazingError, ImageLoadError, ImageSaveError, NoImageLoadedError
-from .annotations import AnnotationSet, BoundingBox, Polygon, Keypoints, Mask, Label
+from .annotations import (AnnotationSet, BoundingBox, Polygon, Keypoints, Mask, Label,
+                          non_max_suppression)
+from .color import DominantColor
 from .annotated import AnnotatedImage
 from .pipeline import Transform, Compose, OneOf, Uniform, RandInt, Choice
 from .dataset import Dataset, DatasetValidationReport
@@ -25,6 +27,8 @@ __all__ = [
     'Keypoints',
     'Mask',
     'Label',
+    'non_max_suppression',
+    'DominantColor',
     'Transform',
     'Compose',
     'OneOf',

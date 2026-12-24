@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import cv2
 import numpy as np
 
@@ -191,6 +193,15 @@ class AnnotatedImage:
         self._apply_transform(_to_continuous_matrix(M_pixel), size[0], size[1])
         return self
 
+    def draw(self, annotations=None, **style) -> "AnnotatedImage":
+        """Render this pair's annotations onto its pixels (or pass other ones).
+
+        Draws in place, so ``clone()`` first if the clean pixels are still needed.
+        See ``Imazing.draw`` for the style options.
+        """
+        self.image.draw(self.annotations if annotations is None else annotations, **style)
+        return self
+
     def augment_random(self, rng=None) -> "AnnotatedImage":
         """One random augmentation. Geometric ones (flip / rotate) move the
         annotations along with the pixels. ``rng``: see ``Imazing.augment_random``."""
@@ -209,7 +220,7 @@ class AnnotatedImage:
             pts = _transform_points(box.corners(), M)
             x1, y1 = pts.min(axis=0)
             x2, y2 = pts.max(axis=0)
-            new_box = BoundingBox(float(x1), float(y1), float(x2 - x1), float(y2 - y1), label=box.label, score=box.score)
+            new_box = replace(box, x=float(x1), y=float(y1), width=float(x2 - x1), height=float(y2 - y1))
             if clip:
                 new_box = new_box.clip(new_w, new_h)
             if new_box is not None:

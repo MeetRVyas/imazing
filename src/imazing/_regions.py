@@ -18,7 +18,7 @@ import inspect
 
 import numpy as np
 
-from .annotations import BoundingBox
+from .annotations import AnnotationSet, BoundingBox, Polygon
 
 _VALID_SHAPES = ("rect", "ellipse")
 
@@ -33,10 +33,17 @@ def normalize_regions(region, image_shape, expand: float = 0.0) -> list[tuple[in
     Rects are grown by ``expand`` (a fraction of their size, per side), clipped to
     the image, and dropped if nothing is left.
     """
-    if isinstance(region, BoundingBox):
-        raw = [(region.x, region.y, region.width, region.height)]
-    elif isinstance(region, (list, tuple)) and region and all(isinstance(r, BoundingBox) for r in region):
-        raw = [(r.x, r.y, r.width, r.height) for r in region]
+    if isinstance(region, AnnotationSet):
+        # Boxes plus polygon outlines; an object described by both is processed once.
+        region = list(region.boxes) + [p.bounding_box() for p in region.polygons if p.points]
+        region = list({b.as_tuple(): b for b in region}.values())
+        if not region:
+            return []
+    elif isinstance(region, (BoundingBox, Polygon)):
+        region = [region]
+
+    if isinstance(region, (list, tuple)) and region and all(isinstance(r, (BoundingBox, Polygon)) for r in region):
+        raw = [(r if isinstance(r, BoundingBox) else r.bounding_box()).as_tuple() for r in region]
     else:
         try:
             arr = np.asarray(region, dtype=float)
@@ -153,8 +160,8 @@ def regional(method):
     wrapper.__signature__ = sig.replace(parameters=list(sig.parameters.values()) + extra)
     wrapper.__doc__ = (method.__doc__ or "").rstrip() + (
         "\n\n        Region keywords (all optional): ``region`` limits the effect to a rectangle"
-        "\n        ``(x, y, w, h)``, an ``(N, 4)`` array of them (e.g. ``detect_faces()``) or"
-        "\n        ``BoundingBox`` objects; ``shape`` is ``'rect'`` (default) or ``'ellipse'``;"
+        "\n        ``(x, y, w, h)``, an ``(N, 4)`` array of them (e.g. ``detect_faces()``),"
+        "\n        ``BoundingBox`` objects or an ``AnnotationSet`` (e.g. ``find_faces()``); ``shape`` is ``'rect'`` (default) or ``'ellipse'``;"
         "\n        ``feather`` (0-1) softens the edge; ``expand`` grows each region by a fraction"
         "\n        of its size on every side."
     )

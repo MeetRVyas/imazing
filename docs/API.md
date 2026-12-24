@@ -1,6 +1,6 @@
 # imazing API reference
 
-Version 1.3.0 · Python 3.10+ · [Repository](https://github.com/MeetRVyas/imazing)
+Version 1.4.0 · Python 3.10+ · [Repository](https://github.com/MeetRVyas/imazing)
 
 This page covers the core `Imazing` class. Each larger topic has its own guide.
 
@@ -26,8 +26,12 @@ See also [Known issues](known-issues.md) for the current release.
 - [Color and tone](#color-and-tone)
 - [Filters and segmentation](#filters-and-segmentation)
 - [Detection and recognition](#detection-and-recognition)
+- [Finding things](#finding-things)
 - [Drawing](#drawing)
 - [Analysis](#analysis)
+- [Color tools](#color-tools)
+- [Quality](#quality)
+- [Apps](guides/apps.md)
 - [Exceptions and logging](#exceptions-and-logging)
 - [Limitations](#limitations)
 
@@ -91,9 +95,11 @@ with open("photo.jpg", "rb") as f:
     from_bytes = Imazing(f.read())
 ```
 
-### `load(source)`
+### `load(source, color_space=None, apply_exif=True)`
 
 Replace the current image with a new one.
+
+Photos with an EXIF orientation tag are turned upright. Pass `apply_exif=False` (also accepted by `Imazing()`) to keep the pixels as stored, for example to match annotations drawn on them that way.
 
 **Parameters**
 
@@ -506,7 +512,7 @@ Each takes four extra keyword arguments, all optional. Without `region` the meth
 
 **Parameters**
 
-- `region` (`tuple, ndarray, list, BoundingBox or None`, default `None`): The area to change. It can be one `(x, y, width, height)` rectangle, an `(N, 4)` array or list of rectangles (the result of `detect_faces()` fits directly), a `BoundingBox`, or a list of `BoundingBox` objects. `None` means the whole image.
+- `region` (`tuple, ndarray, list, BoundingBox, Polygon, AnnotationSet or None`, default `None`): The area to change. An `AnnotationSet` (from any `find_*` method) selects its boxes and polygon outlines. It can be one `(x, y, width, height)` rectangle, an `(N, 4)` array or list of rectangles (the result of `detect_faces()` fits directly), a `BoundingBox`, or a list of `BoundingBox` objects. `None` means the whole image.
 - `shape` (`str`, default `'rect'`): `rect` or `ellipse`. An ellipse is inscribed in each rectangle, and the corners are left untouched.
 - `feather` (`float`, default `0.0`): Edge softness from 0 (hard edge) to 1. The effect fades in over this fraction of the region's half-size (its shorter half-side, for rectangles), so 1 fades from the edge all the way to the center.
 - `expand` (`float`, default `0.0`): Zero or more. Grows each rectangle by this fraction of its width and height on every side, before clipping. `0.2` on a 100 × 50 region adds 20 pixels left and right and 10 pixels above and below.
@@ -960,7 +966,38 @@ Read text with Tesseract, after automatic thresholding. Needs the `ocr` extra.
 text = img.ocr_text()
 ```
 
+## Finding things
+
+Each `find_*` method returns an `AnnotationSet`, so results work directly with `draw()`, `region=` and `Dataset`. The older `detect_*` methods are unchanged.
+
+```python
+faces = img.find_faces()
+img.clone().draw(faces).save("boxed.png")
+img.pixelate(8, region=faces)
+```
+
+| Method | Returns |
+|---|---|
+| `find_faces(**options)` | Boxes labelled `face`. Options as for `detect_faces()`. |
+| `find_codes()` | Boxes labelled by symbology; `box.text` is the payload. Needs `qr`. |
+| `find_text(lang='eng', min_confidence=60)` | One box per word: `text` and `score`. Needs `ocr`. |
+| `find_contours(min_area=100, threshold=127)` | A box and a polygon per bright region. |
+| `find_template(template, threshold=0.8, scales=(1.0,), iou_threshold=0.3)` | Scored boxes, overlapping hits merged. |
+| `find_color(color=None, tolerance=10, min_area=100, lower=None, upper=None)` | A box and a polygon per blob, largest first. |
+
+`BoundingBox` also has `center`, `as_tuple()`, `iou(other)` and an optional `text`. `non_max_suppression(boxes, iou_threshold=0.5)` merges overlapping boxes. `len()`, iteration and truth testing work on `AnnotationSet`.
+
 ## Drawing
+
+### `draw(annotations, color=None, thickness=None, labels=True, mask_alpha=0.4)`
+
+Render an `AnnotationSet`, one annotation, or a list of them. Each label gets its own color unless `color` is given, and line width follows the image size. `AnnotatedImage.draw()` renders its own annotations.
+
+### `draw_line(x1, y1, x2, y2, color=(0, 255, 0), thickness=2)`
+
+### `draw_polygon(points, color=(0, 255, 0), thickness=2, closed=True)`
+
+`thickness=-1` fills the polygon.
 
 Colors follow the image's channel order. Short colors are padded with 255 and long ones are cut, so on grayscale images pass one value, such as `color=(255,)`.
 
@@ -1140,6 +1177,23 @@ _, report = img.inspect("report")
 print(report["faces"])
 ```
 
+## Color tools
+
+`color_mask(color=None, tolerance=10, lower=None, upper=None)` returns a 0/255 array of matching pixels without changing the image. `color` is a name (`red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `purple`, `pink`, `white`, `gray`, `black`) or a `(b, g, r)` triple; `lower`/`upper` are OpenCV HSV bounds.
+
+`dominant_colors(k=5, seed=0)` returns up to `k` `DominantColor` objects (`bgr`, `hex`, `share`), largest first.
+
+```python
+img.dominant_colors(3)[0].hex
+img.find_color("red", min_area=500)
+```
+
+## Quality
+
+`sharpness()`, `brightness()`, `contrast()` and `noise_level()` return floats. `is_blurry(threshold=100)` compares sharpness. `quality_report()` returns all of them plus an `issues` list (`blurry`, `underexposed`, `overexposed`, `low_contrast`).
+
+On datasets, `drop_blurry(threshold=100)` and `drop_badly_exposed(dark=50, bright=205)` return filtered copies. Thresholds depend on your images, so check a few reports first.
+
 ## Exceptions and logging
 
 | Exception | Base classes | Raised when |
@@ -1165,11 +1219,11 @@ imazing logs under the `imazing` logger and is silent until you configure loggin
 
 These are deliberate or inherent. Bugs are listed separately in [Known issues](known-issues.md).
 
-- EXIF orientation is not applied, so some phone photos load rotated.
+- EXIF orientation is applied to JPEG, WebP and PNG, not to TIFF.
 - A string source can read a local file or request any URL, and downloads have no size limit. Don't pass untrusted strings to `Imazing()`.
 - Equalization, denoising, thresholding and GrabCut expect 8-bit images.
 - Contour detection uses a fixed threshold of 127.
-- Template matching has no non-maximum suppression.
+- Template matching is not rotation invariant (see `imazing.apps.find_object`).
 - Noise strength isn't configurable.
 - Text drawing uses OpenCV's Hershey fonts.
 - Preview windows, screen capture and webcam capture depend on your hardware and desktop.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import numbers
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
@@ -9,13 +10,92 @@ from ._regions import regional
 from ._validation import (
     LIGHTNESS_CHANNEL,
     VALID_COLOR_SPACES,
+    as_bgr,
     channel_count,
     convert_to,
     join_alpha,
     require_uint8,
     requires_image,
     split_alpha,
+    to_uint8,
 )
+
+
+# OpenCV HSV ranges (hue 0-179). Red sits on both ends of the hue circle.
+NAMED_COLORS = {
+    "red": [((0, 100, 60), (9, 255, 255)), ((170, 100, 60), (179, 255, 255))],
+    "orange": [((10, 100, 60), (22, 255, 255))],
+    "yellow": [((23, 100, 60), (34, 255, 255))],
+    "green": [((35, 70, 40), (85, 255, 255))],
+    "cyan": [((86, 70, 40), (98, 255, 255))],
+    "blue": [((99, 70, 40), (130, 255, 255))],
+    "purple": [((131, 60, 40), (155, 255, 255))],
+    "pink": [((156, 60, 60), (169, 255, 255))],
+    "white": [((0, 0, 200), (179, 40, 255))],
+    "gray": [((0, 0, 51), (179, 40, 199))],
+    "black": [((0, 0, 0), (179, 255, 50))],
+}
+
+
+@dataclass(frozen=True)
+class DominantColor:
+    """One cluster from :meth:`Imazing.dominant_colors`."""
+
+    bgr: tuple[int, int, int]
+    share: float  # fraction of the image, 0-1
+
+    @property
+    def hex(self) -> str:
+        blue, green, red = self.bgr
+        return f"#{red:02x}{green:02x}{blue:02x}"
+
+
+def _hsv_ranges(color, tolerance):
+    """``color`` (a name or a BGR triple) as a list of (lower, upper) HSV bounds."""
+    if isinstance(color, str):
+        name = color.lower().replace("grey", "gray")
+        if name not in NAMED_COLORS:
+            raise ValueError(f"Unknown color '{color}'. Options: {', '.join(NAMED_COLORS)}.")
+        return NAMED_COLORS[name]
+    values = tuple(color)
+    if len(values) != 3 or not all(0 <= v <= 255 for v in values):
+        raise ValueError(f"color must be a name or a (b, g, r) triple of 0-255 values, got {color!r}.")
+    h, s, v = (int(x) for x in cv2.cvtColor(np.uint8([[values]]), cv2.COLOR_BGR2HSV)[0, 0])
+    if v < 50:  # near black: both hue and saturation are meaningless
+        return [((0, 0, 0), (179, 255, v + 50))]
+    if s < 40:  # near grey or white: hue is meaningless, match on brightness
+        return [((0, 0, max(0, v - 50)), (179, max(60, s + 30), min(255, v + 50)))]
+    low_sv = (max(s - 90, 40), max(v - 90, 40))
+    lower, upper = h - tolerance, h + tolerance
+    ranges = [((max(lower, 0), *low_sv), (min(upper, 179), 255, 255))]
+    if lower < 0:
+        ranges.append(((180 + lower, *low_sv), (179, 255, 255)))
+    if upper > 179:
+        ranges.append(((0, *low_sv), (upper - 180, 255, 255)))
+    return ranges
+
+
+def _kmeans(pixels, k, seed, iterations=25):
+    """Small deterministic k-means++ (cv2.kmeans can only be seeded globally)."""
+    rng = np.random.default_rng(seed)
+    centres = [pixels[rng.integers(len(pixels))]]
+    for _ in range(1, k):
+        distance = np.min([((pixels - c) ** 2).sum(axis=1) for c in centres], axis=0)
+        total = distance.sum()
+        if total <= 0:
+            break
+        centres.append(pixels[rng.choice(len(pixels), p=distance / total)])
+    centres = np.array(centres)
+    for _ in range(iterations):
+        labels = ((pixels[:, None, :] - centres[None]) ** 2).sum(axis=2).argmin(axis=1)
+        updated = np.array([
+            pixels[labels == i].mean(axis=0) if np.any(labels == i) else centres[i]
+            for i in range(len(centres))
+        ])
+        if np.allclose(updated, centres, atol=0.5):
+            break
+        centres = updated
+    return centres, np.bincount(labels, minlength=len(centres))
 
 
 def _scale_shift(channels, alpha, beta):
@@ -132,3 +212,64 @@ class ColorMixin:
 
         self.image = join_alpha(result, alpha)
         return self
+
+    @requires_image
+    def color_mask(self, color=None, tolerance=10, lower=None, upper=None) -> np.ndarray:
+        """A 0/255 mask of the pixels matching a colour. Does not modify the image.
+
+        Give ``color`` as a name (``"red"``, ``"blue"``, ...) or a ``(b, g, r)``
+        triple, with ``tolerance`` as the allowed hue difference (0-179 scale).
+        Or give OpenCV HSV bounds as ``lower=`` and ``upper=``; a lower hue above
+        the upper one wraps around through red. Fully transparent pixels never match.
+        """
+        if color is not None:
+            if lower is not None or upper is not None:
+                raise ValueError("Give either color or lower/upper, not both.")
+            ranges = _hsv_ranges(color, int(tolerance))
+        elif lower is not None and upper is not None:
+            lower, upper = tuple(int(v) for v in lower), tuple(int(v) for v in upper)
+            if lower[0] > upper[0]:
+                ranges = [(lower, (179, upper[1], upper[2])), ((0, lower[1], lower[2]), upper)]
+            else:
+                ranges = [(lower, upper)]
+        else:
+            raise ValueError("Give a color, or both lower= and upper=.")
+
+        pixels = to_uint8(self.image)
+        space = self.color_space
+        hsv = cv2.cvtColor(np.ascontiguousarray(as_bgr(pixels, space)), cv2.COLOR_BGR2HSV)
+        mask = np.zeros(hsv.shape[:2], np.uint8)
+        for low, high in ranges:
+            mask |= cv2.inRange(hsv, np.array(low, np.uint8), np.array(high, np.uint8))
+        if space == "BGRA":
+            mask[pixels[:, :, 3] == 0] = 0
+        return mask
+
+    @requires_image
+    def dominant_colors(self, k=5, seed=0) -> list[DominantColor]:
+        """The ``k`` most representative colours, largest share first.
+
+        Computed on a shrunken copy; the same ``seed`` gives the same answer.
+        Fewer than ``k`` come back when the image has fewer distinct colours.
+        """
+        if not isinstance(k, numbers.Integral) or k < 1:
+            raise ValueError(f"k must be a positive integer, got {k!r}.")
+        pixels = to_uint8(self.image)
+        space = self.color_space
+        bgr = np.ascontiguousarray(as_bgr(pixels, space))
+        height, width = bgr.shape[:2]
+        scale = min(1.0, 128 / max(height, width))
+        size = (max(1, round(width * scale)), max(1, round(height * scale)))
+        flat = cv2.resize(bgr, size, interpolation=cv2.INTER_NEAREST).reshape(-1, 3)
+        if space == "BGRA":
+            opaque = cv2.resize(pixels[:, :, 3], size, interpolation=cv2.INTER_NEAREST).ravel() > 0
+            flat = flat[opaque]
+        if len(flat) == 0:
+            return []
+        k = min(int(k), len(np.unique(flat, axis=0)))
+        centres, counts = _kmeans(flat.astype(np.float32), k, seed)
+        order = np.argsort(-counts)
+        return [
+            DominantColor(tuple(int(round(float(v))) for v in centres[i]), float(counts[i] / counts.sum()))
+            for i in order if counts[i]
+        ]

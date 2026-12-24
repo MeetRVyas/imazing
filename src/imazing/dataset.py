@@ -247,6 +247,18 @@ class Dataset:
         keep = [i for i in range(len(self)) if i not in bad]
         return self.subset(keep)
 
+    def drop_blurry(self, threshold: float = 100.0) -> "Dataset":
+        """A new Dataset without images whose ``Imazing.sharpness()`` is below
+        ``threshold``. Run ``drop_invalid()`` first if some files may be unreadable."""
+        return self.filter(lambda item: not item.image.is_blurry(threshold))
+
+    def drop_badly_exposed(self, dark: float = 50.0, bright: float = 205.0) -> "Dataset":
+        """A new Dataset without images whose mean grey level is below ``dark``
+        or above ``bright``."""
+        if dark > bright:
+            raise ValueError(f"dark ({dark}) must not exceed bright ({bright}).")
+        return self.filter(lambda item: dark <= item.image.brightness() <= bright)
+
     def deduplicate(self, threshold: int = 0) -> "Dataset":
         """A new Dataset with duplicate images removed, using the
         perceptual hash from Imazing.compute_hash(). `threshold=0` (the
